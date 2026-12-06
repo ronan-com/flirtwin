@@ -118,4 +118,4 @@ An optional browser smoke script (not part of `npm test`) loads the dashboard in
 - Whether an inline URL button with an invoice link works inside a Business chat, and whether `createInvoiceLink` accepts `business_connection_id` for Stars there.
 - Whether payment updates arrive for payments started from a Business chat.
 - Whether a file id taken from a `sendPaidMedia` result is reusable.
-- The Docker image has not been built or run; `compose.yml` only passes `docker compose config`.
+- The Docker image builds and the dashboard starts in it (checked by hand once), but previews and `compose.yml` have not been exercised inside the container.
