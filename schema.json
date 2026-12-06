@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "limits": { "prompt_total": 12000 },
+  "models": [
+    { "id": "deepseek/deepseek-v4-flash", "label": "DeepSeek V4 Flash" }
+  ],
+  "features": [
+    { "key": "bot", "label": "Bot", "description": "Answers fans. Needs a complete setup.", "needs_selling": false },
+    { "key": "selling", "label": "Selling", "description": "Sends offers. Switch off to only chat.", "needs_selling": false },
+    { "key": "ladder", "label": "Ladder", "description": "Locked items, one step at a time.", "needs_selling": true },
+    { "key": "bundle", "label": "Bundle", "description": "One bundle offer.", "needs_selling": true },
+    { "key": "tips", "label": "Tips", "description": "Tip buttons after a purchase.", "needs_selling": true },
+    { "key": "credits", "label": "Credits", "description": "Free messages, then a paid pack.", "needs_selling": true },
+    { "key": "followups", "label": "Follow-ups", "description": "Nudges after he goes quiet.", "needs_selling": false },
+    { "key": "welcome_back", "label": "Welcome back", "description": "Greets a fan who returns.", "needs_selling": false },
+    { "key": "free_media", "label": "Free media", "description": "Sends free teasers.", "needs_selling": true },
+    { "key": "intent_boost", "label": "Buy word boost", "description": "Offers sooner when he asks to buy.", "needs_selling": true },
+    { "key": "takeover_pause", "label": "Pause when the creator types", "description": "Bot stops while the creator types.", "needs_selling": false }
+  ],
+  "blocks": {
+    "prompts": {
+      "label": "Prompts",
+      "switch": null,
+      "fields": {
+        "persona": { "type": "text", "label": "Persona", "min": 50, "max": 6000, "description": "Who the creator is and how she or he talks." },
+        "selling": { "type": "text", "label": "Selling", "min": 0, "max": 6000, "description": "How the creator leads a fan to an offer. Left out when Selling is off." },
+        "style": { "type": "text", "label": "Style", "min": 0, "max": 2000, "description": "Length, tone, emoji." },
+        "rules": { "type": "lines", "label": "Rules", "min": 1, "max": 3000, "description": "One rule per line." }
+      }
+    },
+    "ladder": {
+      "label": "Ladder",
+      "switch": "ladder",
+      "fields": {
+        "steps": {
+          "type": "list", "label": "Steps", "noun": "step", "min": 1, "max": 8, "ascending_warn": "stars",
+          "description": "Cheapest first. A purchase moves the fan up one step.",
+          "item": {
+            "media": { "type": "ids", "label": "Media", "min": 1, "max": 10, "description": "Items from the creator library." },
+            "stars": { "type": "int", "label": "Price", "min": 1, "max": 25000, "unit": "Stars" },
+            "line": { "type": "text", "label": "Line in chat", "min": 0, "max": 200, "fan_text": true },
+            "card": { "type": "enum", "label": "Card style", "values": ["telegram", "custom"] }
+          }
+        }
+      }
+    },
+    "bundle": {
+      "label": "Bundle",
+      "switch": "bundle",
+      "fields": {
+        "media": { "type": "ids", "label": "Media", "min": 2, "max": 10, "description": "2 to 10 items from the creator library." },
+        "stars": { "type": "int", "label": "Price", "min": 1, "max": 25000, "unit": "Stars", "description": "Price of the whole bundle." },
+        "caption": { "type": "text", "label": "Caption", "min": 0, "max": 200, "fan_text": true },
+        "after_ignored": { "type": "int", "label": "Show after ignored offers", "min": 1, "max": 50, "description": "Starting value." }
+      }
+    },
+    "tips": {
+      "label": "Tips",
+      "switch": "tips",
+      "fields": {
+        "amounts": { "type": "int_list", "label": "Amounts", "min": 1, "max": 8, "item_min": 1, "item_max": 10000, "unit": "Stars", "description": "Smallest first." },
+        "allow_custom": { "type": "bool", "label": "He can type his own amount", "description": "Lets a fan type any amount." },
+        "line": { "type": "text", "label": "Line in chat", "min": 0, "max": 200, "fan_text": true }
+      }
+    },
+    "credits": {
+      "label": "Credits",
+      "switch": "credits",
+      "fields": {
+        "free_messages": { "type": "int", "label": "Free messages", "min": 0, "max": 500 },
+        "pack_messages": { "type": "int", "label": "Messages in a pack", "min": 1, "max": 1000 },
+        "pack_stars": { "type": "int", "label": "Pack price", "min": 1, "max": 10000, "unit": "Stars" },
+        "wall_text": { "type": "text", "label": "Wall text", "min": 0, "max": 300, "fan_text": true, "description": "Shown when his free messages run out." }
+      }
+    },
+    "timing": {
+      "label": "Timing",
+      "switch": null,
+      "fields": {
+        "first_offer_after": { "type": "int", "label": "First offer after (fan messages)", "min": 1, "max": 50 },
+        "offer_every": { "type": "int", "label": "Then an offer every (messages)", "min": 1, "max": 50, "description": "Starting value." },
+        "min_minutes_between": { "type": "int", "label": "Minutes between offers", "min": 1, "max": 1440, "description": "Starting value." },
+        "max_per_day": { "type": "int", "label": "Most offers a day", "min": 1, "max": 50, "description": "Starting value." },
+        "send_gap_seconds": { "type": "int", "label": "Gap between sends (seconds)", "min": 20, "max": 120, "description": "Never below 20." },
+        "reply_delay_min": { "type": "int", "label": "Reply delay, shortest (seconds)", "min": 0, "max": 180, "description": "Starting value." },
+        "reply_delay_max": { "type": "int", "label": "Reply delay, longest (seconds)", "min": 0, "max": 180, "description": "Starting value." }
+      }
+    },
+    "followups": {
+      "label": "Follow-ups",
+      "switch": "followups",
+      "fields": {
+        "steps": {
+          "type": "list", "label": "Follow-ups", "noun": "follow-up", "min": 1, "max": 6, "ascending": "after_minutes",
+          "description": "Only inside Telegram's 24 hour window.",
+          "item": {
+            "after_minutes": { "type": "int", "label": "Minutes after his last message", "min": 1, "max": 1380 },
+            "text": { "type": "text", "label": "Text", "min": 1, "max": 300, "fan_text": true }
+          }
+        },
+        "max_per_fan": { "type": "int", "label": "Most follow-ups per fan", "min": 0, "max": 6 }
+      }
+    },
+    "welcome_back": {
+      "label": "Welcome back",
+      "switch": "welcome_back",
+      "fields": {
+        "quiet_hours": { "type": "int", "label": "Quiet hours before it shows", "min": 0, "max": 720, "description": "Starting value. Zero means off." },
+        "text": { "type": "text", "label": "Text", "min": 1, "max": 300, "fan_text": true }
+      }
+    },
+    "model": {
+      "label": "Model",
+      "switch": null,
+      "fields": {
+        "id": { "type": "enum", "label": "Model", "values_from": "models" },
+        "reply_words": { "type": "int", "label": "Reply length (words)", "min": 5, "max": 120 }
+      }
+    }
+  }
+}

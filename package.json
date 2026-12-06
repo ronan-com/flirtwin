@@ -1,0 +1,15 @@
+{
+  "name": "flirtwin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "start": "node --disable-warning=ExperimentalWarning upload-server.js",
+    "upload": "node --disable-warning=ExperimentalWarning upload-server.js",
+    "smoke": "node --disable-warning=ExperimentalWarning test/smoke/browser-smoke.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

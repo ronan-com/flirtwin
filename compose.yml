@@ -1,0 +1,19 @@
+# One bot per copy of this file (change the service name, port and data folder for a second bot).
+# Start:  V4_UPLOAD_TOKEN=pick-a-long-secret docker compose up -d --build
+services:
+  flirtwin:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      V4_UPLOAD_TOKEN: ${V4_UPLOAD_TOKEN:?set V4_UPLOAD_TOKEN}
+      V4_BOT_TOKEN: ${V4_BOT_TOKEN:-}
+      V4_UPLOAD_ALLOWED_HOSTS: ${V4_UPLOAD_ALLOWED_HOSTS:-}
+    ports:
+      # published on this machine only; to reach it from a phone use a tunnel, or change 127.0.0.1 on purpose
+      - "${V4_BIND:-127.0.0.1}:${V4_PORT:-3100}:3100"
+    volumes:
+      # everything (database, media, preview checks) lives here; copy this folder to move the bot
+      - ${V4_DATA_HOST:-./data}:/data

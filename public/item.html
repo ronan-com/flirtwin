@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Item</title><link rel="stylesheet" href="/style.css"></head>
+<body data-page="item" data-section="media">
+<div class="shell"><nav id="nav" class="nav" aria-label="Main"></nav>
+<main class="content">
+<div class="crumb"><a class="back" href="/list.html">« Back</a></div>
+<div class="pagehead"><h1 id="title">Item</h1></div>
+<div class="card"><label for="token">Access token</label><input id="token" type="password" autocomplete="off" placeholder="Paste the access token"></div>
+<div id="msg" class="msg" role="status"></div>
+<div id="box" class="card" hidden>
+  <p id="facts" class="mute"></p>
+  <p id="note"></p>
+  <img id="preview" class="preview" alt="Preview" hidden>
+  <div class="row3">
+  <button id="clean" class="secondary" type="button">View the clean file</button>
+  <button id="approve" class="ok" type="button">Approve</button>
+  <button id="redo" class="secondary" type="button">Redo with stronger blur</button>
+  <button id="reject" class="bad" type="button">Reject</button>
+  </div>
+</div>
+<form id="edit" class="card" hidden>
+  <label for="label">Label</label><input id="label" maxlength="32" autocomplete="off">
+  <div class="row">
+    <div><label for="stars">Price in Stars</label><input id="stars" type="number" min="1" max="25000" step="1" required></div>
+    <div><label for="style">Card style</label><select id="style"><option value="custom">custom</option><option value="telegram">telegram</option></select></div>
+  </div>
+  <button type="submit">Save details</button>
+</form>
+</main></div>
+<script src="/shell.js"></script><script src="/app.js"></script>
+</body></html>
