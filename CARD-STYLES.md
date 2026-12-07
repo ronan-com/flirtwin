@@ -42,3 +42,30 @@ Problems found:
 
 - One send in each batch failed with a network error and was marked `unknown`. By design it is not resent.
 - A fan's photos are stored only as `[sent a photo]`. The files are not kept, so they cannot be fetched later.
+
+## Locked look (2026-12-08)
+
+Chosen after the tests above. It replaces the earlier "pick the styles" step.
+
+**Media**
+
+- Every preview is 4:5, 1024x1280, whatever the item is.
+- Blurred. Nothing is drawn on it: no text, lock, price or "+N" overlay.
+- A single video preview, and any bundle that holds a video, plays: at most 3 seconds, sent with `sendVideo`. It carries a silent audio track so Telegram does not turn it into a GIF.
+- A bundle is one picture or clip with the pieces touching, no lines between them: 4 is 2+2, 5 is 2+3, 7 is 2+2+3. A flip-through loop of all pieces also works.
+
+**Text**
+
+- Caption: one bold line in the creator's own texting voice. No info line such as piece counts.
+- Directly under it, no blank line: a text link `vip page >` that opens the whole catalogue.
+
+**Button** (one, full width)
+
+- Blue (`primary`): `Open me 🔞• ☆{stars}`
+- Red (`danger`): `Unlock now 🔓• ☆{stars}`
+
+**Not used:** rich messages, albums, arrow slideshows, a second button.
+
+**Status:** this is the spec. The card code does not produce it yet.
+
+**Open:** on iPhone, cards with identical 1024x1280 media still showed in different sizes. Cause not confirmed.

@@ -37,6 +37,8 @@ export function loadConfig(env = process.env) {
     host: env.V4_UPLOAD_HOST || '127.0.0.1',
     port,
     allowedHosts: (env.V4_UPLOAD_ALLOWED_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
+    shopPort: Number(env.V4_SHOP_PORT || 0), // 0 = the shop page is off
+    shopBotToken: env.V4_SHOP_BOT_TOKEN || '', // empty = the shop page opens from the main bot
     uploadToken: env.V4_UPLOAD_TOKEN || '',
     botToken: env.V4_BOT_TOKEN || '',
     maxAccounts: (() => { // Business accounts one bot may serve. 1 = the normal one-account bot.

@@ -14,6 +14,7 @@ import { createConfigApi } from './config-api.js';
 import { createSales } from './sales.js';
 import { createRuntime } from './runtime.js';
 import { createBotApi } from './bot-api.js';
+import { createShopServer } from './shop-server.js';
 
 export const LIMITS = { photo: 10 * 1024 * 1024, video: 50 * 1024 * 1024 }; // Telegram bot upload limits
 const PAGE_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
@@ -278,11 +279,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!model.ready) console.log('Bot: V4_MODEL_API_KEY is not set, so it cannot write replies.');
     bot.run().catch(e => { log(`bot stopped: ${e.message}`); process.exit(1); });
   }
+  let shop = null;
+  if (cfg.shopPort && bot) {
+    shop = createShopServer({ db, media, accounts: runtime.accounts, control, cards: bot.cards, botToken: cfg.botToken, openerToken: cfg.shopBotToken || cfg.botToken, dataDir: cfg.dataDir, log });
+    shop.listen(cfg.shopPort, '127.0.0.1', () => console.log(`Shop page: http://127.0.0.1:${cfg.shopPort}/`));
+  }
   let stopping = false;
   const stop = async () => {
     if (stopping) return;
     stopping = true;
     await bot?.stop();
+    shop?.closeAllConnections();
+    shop?.close();
     await app.close();
     process.exit(0);
   };

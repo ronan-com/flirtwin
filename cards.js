@@ -207,6 +207,38 @@ export function createCards({
     }
   }
 
+  // A buy from the shop page: no card is sent, the offer is recorded and its Stars invoice link returned.
+  // An unpaid offer for the same fan, items and price is used again.
+  async function shopOffer({ itemIds, fanId, chatId, connectionId, accountUserId, stars, title }) {
+    if (!itemIds?.length || itemIds.length > 10) throw new Error('An offer needs 1 to 10 items');
+    if (!Number.isInteger(stars) || stars < 1 || stars > 25000) throw new Error('Price must be from 1 to 25000 Stars');
+    const mine = db.prepare("SELECT * FROM offers WHERE kind='shop' AND account_user_id=? AND fan_id=? ORDER BY id DESC").all(accountUserId, fanId)
+      .filter(o => offerItems(o).map(x => x.item_id).join() === itemIds.join());
+    if (mine.some(o => o.status === 'paid' || o.status === 'delivered')) return { owned: true };
+    const open = mine.find(o => o.status === 'sent' && o.stars === stars && o.connection_id === connectionId && o.invoice_link);
+    if (open) return { offerId: open.id, link: open.invoice_link };
+    const t = now();
+    const id = tx(db, () => {
+      const offerId = Number(db.prepare(
+        `INSERT INTO offers (item_id,fan_id,chat_id,connection_id,requested_style,style,stars,status,created_at,updated_at,kind,why,account_user_id)
+         VALUES (?,?,?,?,'custom','custom',?,'created',?,?,'shop','opened in the shop',?)`,
+      ).run(itemIds[0], fanId, chatId, connectionId, stars, t, t, accountUserId).lastInsertRowid);
+      itemIds.forEach((itemId, pos) => db.prepare('INSERT INTO offer_items (offer_id,pos,item_id) VALUES (?,?,?)').run(offerId, pos, itemId));
+      return offerId;
+    });
+    try {
+      const link = await invoiceLink({
+        connectionId, stars, payload: `v4c:${id}`, title: String(title || 'Unlock').slice(0, 32),
+        description: itemIds.length > 1 ? `Unlock these ${itemIds.length} items` : 'Unlock this item',
+      });
+      setOffer(id, { invoice_link: link, status: 'sent' });
+      return { offerId: id, link };
+    } catch (e) {
+      setOffer(id, { status: 'send_failed', error: String(e.message).slice(0, 300) });
+      throw e;
+    }
+  }
+
   // A tip or a message pack: the row is written first, then the Stars invoice link is made.
   async function createInvoice({ kind, creator, accountUserId, fanId, chatId, connectionId, stars, packMessages = null, why = null }) {
     if (!Number.isInteger(stars) || stars < 1 || stars > 25000) throw new Error('Price must be from 1 to 25000 Stars');
@@ -545,7 +577,7 @@ export function createCards({
   }
 
   return {
-    sendCard, createInvoice, handleUpdate, handlePreCheckout, handleSuccessfulPayment, handlePurchasedMedia, handleRefundedPayment,
+    sendCard, shopOffer, createInvoice, handleUpdate, handlePreCheckout, handleSuccessfulPayment, handlePurchasedMedia, handleRefundedPayment,
     refund, resend, resolve, ensureOutbox, processDue, drain, resumePending, startOutboxTimer, pendingCount,
   };
 }
