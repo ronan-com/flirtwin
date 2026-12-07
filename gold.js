@@ -3,7 +3,7 @@
 export const GOLD = {
   features: {
     bot: false, selling: true, ladder: true, bundle: true, tips: true, credits: false,
-    followups: true, welcome_back: true, free_media: false, intent_boost: true, takeover_pause: true,
+    followups: true, welcome_back: true, free_media: false, intent_boost: true, takeover_pause: true, ai_disclosure: false,
   },
   prompts: {
     persona:

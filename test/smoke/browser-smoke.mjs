@@ -41,7 +41,7 @@ function waitLine(child, stream, re, ms = 20000) {
 
 // 1. the server, on a free port, with its own data folder
 const server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'upload-server.js')], {
-  cwd: ROOT, env: { ...process.env, V4_DATA_DIR: path.join(work, 'data'), V4_UPLOAD_PORT: '0', V4_UPLOAD_TOKEN: TOKEN, V4_UPLOAD_HOST: '127.0.0.1' },
+  cwd: ROOT, env: { ...process.env, V4_ENV_FILE: 'none', V4_BOT_TOKEN: '', V4_DATA_DIR: path.join(work, 'data'), V4_UPLOAD_PORT: '0', V4_UPLOAD_TOKEN: TOKEN, V4_UPLOAD_HOST: '127.0.0.1' },
 });
 children.push(server);
 const [, base] = await waitLine(server, 'stdout', /Dashboard: (http:\/\/127\.0\.0\.1:\d+)\//);

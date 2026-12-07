@@ -15,7 +15,8 @@
     { "key": "welcome_back", "label": "Welcome back", "description": "Greets a fan who returns.", "needs_selling": false },
     { "key": "free_media", "label": "Free media", "description": "Sends free teasers.", "needs_selling": true },
     { "key": "intent_boost", "label": "Buy word boost", "description": "Offers sooner when he asks to buy.", "needs_selling": true },
-    { "key": "takeover_pause", "label": "Pause when the creator types", "description": "Bot stops while the creator types.", "needs_selling": false }
+    { "key": "takeover_pause", "label": "Pause when the creator types", "description": "Bot stops while the creator types.", "needs_selling": false },
+    { "key": "ai_disclosure", "label": "AI disclosure", "description": "On: she may say she is an AI herself. Off: strict, she never brings it up and never ties it to the creator's name. Honest if asked.", "needs_selling": false }
   ],
   "blocks": {
     "prompts": {

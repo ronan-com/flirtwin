@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
-export function loadEnvFile(file = path.join(ROOT, '.env'), env = process.env) {
-  if (!existsSync(file)) return;
+// V4_ENV_FILE picks another file, or "none" to read no file at all (tests and trial runs use that,
+// so they can never pick up a real token).
+export function loadEnvFile(file, env = process.env) {
+  file ??= env.V4_ENV_FILE || path.join(ROOT, '.env');
+  if (file === 'none' || !existsSync(file)) return;
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     const m = line.match(/^\s*(V4_[A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
     if (m && env[m[1]] === undefined) env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
@@ -36,11 +39,19 @@ export function loadConfig(env = process.env) {
     allowedHosts: (env.V4_UPLOAD_ALLOWED_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
     uploadToken: env.V4_UPLOAD_TOKEN || '',
     botToken: env.V4_BOT_TOKEN || '',
+    maxAccounts: (() => { // Business accounts one bot may serve. 1 = the normal one-account bot.
+      const n = env.V4_MAX_ACCOUNTS === undefined || env.V4_MAX_ACCOUNTS === '' ? 1 : Number(env.V4_MAX_ACCOUNTS);
+      if (!Number.isInteger(n) || n < 1 || n > 10) throw new Error('V4_MAX_ACCOUNTS must be 1 to 10');
+      return n;
+    })(),
     apiReadKey: env.V4_API_READ_KEY || '',
     apiWriteKey: env.V4_API_WRITE_KEY || '',
     readOnly: bool(env.V4_READ_ONLY, false),
     telegramBaseUrl: env.V4_TELEGRAM_BASE_URL || 'https://api.telegram.org',
     previewPython: env.V4_PREVIEW_PYTHON || defaultPython(),
+    modelBaseUrl: env.V4_MODEL_BASE_URL || 'https://openrouter.ai/api/v1',
+    modelApiKey: env.V4_MODEL_API_KEY || '',
+    forceStop: bool(env.V4_STOP, false),
     buttonText: env.V4_BUTTON_TEXT || 'Unlock for {stars} Stars',
     protectContent: bool(env.V4_PROTECT_CONTENT, true),
   };

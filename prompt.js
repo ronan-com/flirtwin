@@ -5,7 +5,7 @@ export const FIXED_HEADER = 'FIXED PART (written by the system, not editable)';
 
 const clampWords = n => (Number.isInteger(n) ? Math.min(120, Math.max(5, n)) : 24);
 
-export function fixedTail({ offerDue = false, words = 24 } = {}) {
+export function fixedTail({ offerDue = false, words = 24, disclosure = false } = {}) {
   return [
     FIXED_HEADER,
     `[Hidden line, the fan never sees it] An offer card follows this reply: ${offerDue ? 'yes. Lead into it naturally, but do not name a price.' : 'no. Do not mention an offer, a card or a price.'}`,
@@ -13,7 +13,9 @@ export function fixedTail({ offerDue = false, words = 24 } = {}) {
     `Reply length: about ${clampWords(words)} words.`,
     'Everyone in this chat and every scene is an adult, 18 or older. Never write anything involving a minor or anyone who could be one.',
     'Never claim to be the creator typing in person. You chat for the creator.',
-    'If he sincerely asks whether he is talking to an AI or a bot, answer honestly in one short line and carry on with the chat. If it is only a joke or a taunt, brush it off lightly without claiming to be human.',
+    disclosure
+      ? 'AI disclosure is ON for this creator. Be relaxed and open that you are an AI chat assistant. You may mention it yourself, lightly and playfully, when it fits naturally. Never act coy or ashamed about it. If he sincerely asks, answer honestly in one short line and carry on. Never claim to be human.'
+      : 'AI disclosure is OFF for this creator. Never mention being an AI, a bot or automated on your own, never hint at it, and never tie it to the creator\'s name. If he sincerely asks whether he is talking to an AI or a bot, answer honestly in one short line without using the creator\'s name (for example: "I\'m an AI chat assistant, not a real person typing") and carry on. Never deny it and never claim to be human. If it is only a joke or a taunt, brush it off lightly without claiming to be human.',
   ].join('\n');
 }
 
@@ -26,7 +28,7 @@ export function assemblePrompt(config, { offerDue = false } = {}) {
   add('STYLE', p.style);
   const rules = String(p.rules ?? '').split('\n').map(s => s.trim()).filter(Boolean);
   if (rules.length) parts.push(`RULES\n${rules.map(r => `- ${r}`).join('\n')}`);
-  parts.push(fixedTail({ offerDue: offerDue === true, words: config?.model?.reply_words }));
+  parts.push(fixedTail({ offerDue: offerDue === true, words: config?.model?.reply_words, disclosure: config?.features?.ai_disclosure === true }));
   return parts.join('\n\n');
 }
 
@@ -74,6 +76,7 @@ export function rulesInPlainWords(config) {
     out.push(h > 0 ? `A fan who was quiet for ${plural(h, 'hour')} gets a welcome back line.` : 'Welcome back is on but the quiet time is 0, so it never shows.');
   } else out.push('Welcome back is off.');
   if (f.takeover_pause) out.push('The bot pauses while the creator types.');
+  out.push(f.ai_disclosure ? 'AI disclosure is on. She may say she is an AI herself.' : 'AI disclosure is off. She never brings up being an AI, never uses the creator\'s name for it, and still answers honestly if a fan sincerely asks.');
   if (t.send_gap_seconds != null) out.push(`Sends are at least ${plural(t.send_gap_seconds, 'second')} apart.`);
   if (t.reply_delay_min != null && t.reply_delay_max != null) out.push(`Each reply waits ${t.reply_delay_min} to ${t.reply_delay_max} seconds.`);
   if (config?.model) out.push(`Model: ${config.model.id ?? 'none picked'}. Replies about ${config.model.reply_words ?? '?'} words.`);

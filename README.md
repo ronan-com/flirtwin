@@ -85,6 +85,7 @@ All routes are under `/api/`. Send the dashboard token as `x-v4-token`, or a key
 | `V4_UPLOAD_PORT` | `3100` | port, `0` picks a free one |
 | `V4_UPLOAD_ALLOWED_HOSTS` | empty | extra Host names to accept besides 127.0.0.1 and localhost |
 | `V4_BOT_TOKEN` | empty | bot token (only the future bot runtime needs it) |
+| `V4_MAX_ACCOUNTS` | `1` | how many Business accounts this bot may serve (1 to 10). Each must be pre-registered with the account's agreement |
 | `V4_TELEGRAM_BASE_URL` | `https://api.telegram.org` | point at a fake server in tests |
 | `V4_PREVIEW_PYTHON` | `./.venv/bin/python` if present, else `python3` | Python with numpy, opencv and nudenet |
 | `V4_FFMPEG` | `ffmpeg` | ffmpeg binary for video previews |

@@ -1,19 +1,28 @@
-// Paid cards for Business chats: two styles, payments, delivery outbox.
-//   telegram: native paid media (payload v4o:<offer_id>)
+// Paid cards for Business chats: two styles, invoices (tips, message packs), payments, refunds, delivery outbox.
+//   telegram: native paid media (payload v4o:<offer_id>), Telegram unlocks it itself
 //   custom:   our approved preview photo + inline URL button to a Stars invoice link (payload v4c:<offer_id>)
+//   tip:      invoice link, payload v4t:<invoice_id>      pack of messages: payload v4p:<invoice_id>
 // Money state (ledger) is written in one transaction and never depends on a send succeeding.
 import { existsSync } from 'node:fs';
 import { tx } from './db.js';
-import { businessSend } from './send.js';
+import { businessSend, SendBlocked } from './send.js';
 import { TelegramError } from './telegram.js';
 
 const DASH = /[\u2013\u2014]/;
-export const PAYLOAD_RE = /^v4([oc]):(\d{1,15})$/;
+export const PAYLOAD_RE = /^v4([octp]):(\d{1,15})$/;
+const STYLE_OF = { o: 'telegram', c: 'custom', t: 'tip', p: 'credits' };
 const FILE_ID_REJECTED = /wrong (remote )?file identifier|file identifier|file_id|failed to get http url|wrong type of the web page/i;
+const PAID = ['paid', 'delivered', 'refunded'];
+
+export class CardError extends Error {
+  constructor(status, message) { super(message); this.name = 'CardError'; this.status = status; }
+}
 
 export function parsePayload(p) {
   const m = typeof p === 'string' ? PAYLOAD_RE.exec(p) : null;
-  return m ? { style: m[1] === 'o' ? 'telegram' : 'custom', offerId: Number(m[2]) } : null;
+  if (!m) return null;
+  const style = STYLE_OF[m[1]];
+  return style === 'telegram' || style === 'custom' ? { style, offerId: Number(m[2]) } : { style, invoiceId: Number(m[2]) };
 }
 export function formatButton(template, stars) {
   return String(template).replaceAll('{stars}', String(stars));
@@ -23,69 +32,110 @@ const backoff = attempts => Math.min(300000, 1000 * 2 ** Math.max(0, attempts - 
 function extractFileId(kind, result) {
   if (kind === 'photo') return result?.photo?.at?.(-1)?.file_id ?? null;
   if (kind === 'video') return result?.video?.file_id ?? null;
-  const pm = result?.paid_media?.paid_media?.[0];
-  return pm?.photo?.at?.(-1)?.file_id ?? pm?.video?.file_id ?? null;
+  return null;
 }
+const paidFileId = pm => pm?.photo?.at?.(-1)?.file_id ?? pm?.video?.file_id ?? null;
+const fileIdRejected = e => e instanceof TelegramError && e.kind === 'api' && e.code === 400 && FILE_ID_REJECTED.test(e.description);
 
 export function createCards({
   db, media, tg, now = () => Date.now(),
   sleep = ms => new Promise(r => setTimeout(r, ms)), log = () => {},
   buttonText = 'Unlock for {stars} Stars', protectContent = true, deliverInline = true,
+  maxAttempts = 12,
+  connectionFor = row => row.connection_id, // the live connection id for a stored offer, or null
+  canSell = () => true, // may this stored offer or invoice still be paid
+  onPurchase = () => {},
 }) {
   if (DASH.test(buttonText)) throw new Error('Button text must not contain dashes');
   const inflight = new Set();
+  const refunding = new Set();
   const offer = id => db.prepare('SELECT * FROM offers WHERE id=?').get(id);
+  const invoice = id => db.prepare('SELECT * FROM invoices WHERE id=?').get(id);
   const setOffer = (id, f) => {
     const keys = Object.keys(f);
     db.prepare(`UPDATE offers SET ${keys.map(k => `${k}=?`).join(',')}, updated_at=? WHERE id=?`).run(...keys.map(k => f[k]), now(), id);
   };
+  // Items of an offer, in order, with delivery progress. Offers made before multi item support have one.
+  const offerItems = o => {
+    const rows = db.prepare('SELECT * FROM offer_items WHERE offer_id=? ORDER BY pos').all(o.id);
+    return rows.length ? rows : [{ offer_id: o.id, pos: null, item_id: o.item_id, delivered_at: null }];
+  };
 
   // Send one media file, using the stored Telegram file id when there is one.
   // build(fileRef) -> { fields, files }. fileRef is a file id string, or null for a fresh upload.
-  async function sendMedia(kind, item, which, build) {
+  async function sendMedia(kind, item, which, build, opts) {
     const cached = media.getFileId(item.id, which, tg.botId);
     if (cached) {
       try {
-        return await businessSend(tg, kind, build(cached).fields, []);
+        return await businessSend(tg, kind, build(cached).fields, [], opts);
       } catch (e) {
         // 400 = Telegram refused before doing anything, so a fresh upload cannot double-send.
-        if (e instanceof TelegramError && e.kind === 'api' && e.code === 400 && FILE_ID_REJECTED.test(e.description)) {
-          log(`stored file id for item ${item.id} (${which}) was rejected, uploading again`);
-          media.dropFileId(item.id, which, tg.botId);
-        } else throw e;
+        if (!fileIdRejected(e)) throw e;
+        log(`stored file id for item ${item.id} (${which}) was rejected, uploading again`);
+        media.dropFileId(item.id, which, tg.botId);
       }
     }
     const { fields, files } = build(null);
-    const result = await businessSend(tg, kind, fields, files);
+    const result = await businessSend(tg, kind, fields, files, opts);
     const fid = extractFileId(kind, result);
     if (fid) media.setFileId(item.id, which, tg.botId, fid);
     return result;
   }
 
-  async function sendPaid(o, item) {
-    const file = media.abs(item.clean_path);
-    return sendMedia('paid_media', item, 'clean', ref => ({
-      fields: {
-        chat_id: o.chat_id, business_connection_id: o.connection_id, star_count: o.stars, payload: `v4o:${o.id}`,
-        media: [{ type: item.type, media: ref ?? 'attach://f0', ...(item.type === 'video' ? { supports_streaming: true } : {}) }],
-      },
-      files: ref ? [] : [{ field: 'f0', path: file }],
-    }));
+  // Native paid media, one to ten items in one message.
+  async function sendPaid(o, items, caption, opts) {
+    const attempt = async useCache => {
+      const files = [];
+      let cached = 0;
+      const list = items.map((item, i) => {
+        const ref = useCache ? media.getFileId(item.id, 'clean', tg.botId) : null;
+        if (ref) cached++;
+        else files.push({ field: `f${i}`, path: media.abs(item.clean_path) });
+        return { type: item.type, media: ref ?? `attach://f${i}`, ...(item.type === 'video' ? { supports_streaming: true } : {}) };
+      });
+      try {
+        const result = await businessSend(tg, 'paid_media', {
+          chat_id: o.chat_id, business_connection_id: o.connection_id, star_count: o.stars, payload: `v4o:${o.id}`,
+          media: list, ...(caption ? { caption } : {}),
+        }, files, opts);
+        items.forEach((item, i) => {
+          const fid = paidFileId(result?.paid_media?.paid_media?.[i]);
+          if (fid && !media.getFileId(item.id, 'clean', tg.botId)) media.setFileId(item.id, 'clean', tg.botId, fid);
+        });
+        return result;
+      } catch (e) {
+        if (!(cached && fileIdRejected(e))) throw e;
+        log(`stored file id for offer ${o.id} was rejected, uploading again`);
+        items.forEach(item => media.dropFileId(item.id, 'clean', tg.botId));
+        return attempt(false);
+      }
+    };
+    return attempt(true);
   }
 
-  async function createLink(o, item) {
+  async function invoiceLink({ connectionId, title, description, payload, stars }) {
+    if (Buffer.byteLength(payload) > 128) throw new Error('Invoice payload too long');
+    const link = await tg.call('createInvoiceLink', {
+      business_connection_id: connectionId, title, description,
+      payload, currency: 'XTR', prices: [{ label: title.slice(0, 32), amount: stars }],
+    });
+    if (typeof link !== 'string' || !link) throw new Error('createInvoiceLink returned no link');
+    return link;
+  }
+
+  async function createLink(o, items) {
     const payload = `v4c:${o.id}`;
     if (Buffer.byteLength(payload) > 128) throw new Error('Invoice payload too long');
     const link = await tg.call('createInvoiceLink', {
       business_connection_id: o.connection_id,
-      title: item.label || 'Unlock', description: `Unlock this ${item.type}`,
+      title: items[0].label || 'Unlock', description: items.length > 1 ? `Unlock these ${items.length} items` : `Unlock this ${items[0].type}`,
       payload, currency: 'XTR', prices: [{ label: 'Unlock', amount: o.stars }],
     });
     if (typeof link !== 'string' || !link) throw new Error('createInvoiceLink returned no link');
     return link;
   }
 
-  async function sendCustom(o, item, link, caption) {
+  async function sendCustom(o, item, link, caption, opts) {
     const file = media.abs(item.preview_path);
     return sendMedia('photo', item, 'preview', ref => ({
       fields: {
@@ -94,15 +144,27 @@ export function createCards({
         reply_markup: { inline_keyboard: [[{ text: formatButton(buttonText, o.stars), url: link }]] },
       },
       files: ref ? [] : [{ field: 'photo', path: file }],
-    }));
+    }), opts);
   }
 
-  // The one entry point. Records the offer BEFORE anything is sent.
-  async function sendCard({ itemId, chatId, connectionId, fanId = chatId, caption }) {
+  // The one entry point for locked media. Records the offer BEFORE anything is sent.
+  async function sendCard({
+    itemId, itemIds, chatId, connectionId, fanId = chatId, caption, stars, cardStyle,
+    kind = 'manual', step = null, why = null, configVersion = null, accountUserId = null, guard,
+  }) {
     if (typeof connectionId !== 'string' || !connectionId) throw new Error('business_connection_id is required');
-    const item = media.get(itemId);
-    if (!item) throw new Error(`Item ${itemId} not found`);
-    let style = item.card_style;
+    const ids = itemIds ?? [itemId];
+    if (!ids.length || ids.length > 10) throw new Error('An offer needs 1 to 10 items');
+    const items = ids.map(id => {
+      const it = media.get(id);
+      if (!it) throw new Error(`Item ${id} not found`);
+      return it;
+    });
+    const price = stars ?? items[0].stars;
+    if (!Number.isInteger(price) || price < 1 || price > 25000) throw new Error('Price must be from 1 to 25000 Stars');
+    const requested = cardStyle ?? items[0].card_style;
+    const item = items[0];
+    let style = requested;
     let fallback = null;
     if (style === 'custom' && !(item.preview_status === 'approved' && item.preview_path && existsSync(media.abs(item.preview_path)))) {
       fallback = `custom card needs an approved preview (item ${item.id} is "${item.preview_status}"), sent as telegram style`;
@@ -110,24 +172,30 @@ export function createCards({
       style = 'telegram';
     }
     const t = now();
-    const id = Number(db.prepare(
-      `INSERT INTO offers (item_id,fan_id,chat_id,connection_id,requested_style,style,fallback_reason,stars,status,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,'created',?,?)`,
-    ).run(item.id, fanId, chatId, connectionId, item.card_style, style, fallback, item.stars, t, t).lastInsertRowid);
+    const id = tx(db, () => {
+      const offerId = Number(db.prepare(
+        `INSERT INTO offers (item_id,fan_id,chat_id,connection_id,requested_style,style,fallback_reason,stars,status,created_at,updated_at,
+           kind,step,why,config_version,account_user_id,caption)
+         VALUES (?,?,?,?,?,?,?,?,'created',?,?,?,?,?,?,?,?)`,
+      ).run(item.id, fanId, chatId, connectionId, requested, style, fallback, price, t, t,
+        kind, step, why, configVersion, accountUserId, caption || null).lastInsertRowid);
+      items.forEach((it, pos) => db.prepare('INSERT INTO offer_items (offer_id,pos,item_id) VALUES (?,?,?)').run(offerId, pos, it.id));
+      return offerId;
+    });
     const o = offer(id);
     let stage = 'link';
     try {
       let result;
       if (style === 'telegram') {
         stage = 'send';
-        result = await sendPaid(o, item);
+        result = await sendPaid(o, items, caption, { guard });
       } else {
-        const link = await createLink(o, item);
+        const link = await createLink(o, items);
         setOffer(id, { invoice_link: link });
         stage = 'send';
-        result = await sendCustom(o, item, link, caption);
+        result = await sendCustom(o, item, link, caption, { guard });
       }
-      setOffer(id, { status: 'sent', message_id: result?.message_id ?? null, sent_at: now() });
+      setOffer(id, { ...(PAID.includes(offer(id).status) ? {} : { status: 'sent' }), message_id: result?.message_id ?? null, sent_at: now() });
       return { ok: true, offerId: id, style, status: 'sent', fallbackReason: fallback, messageId: result?.message_id ?? null };
     } catch (e) {
       // Timeout / 5xx / network on the send itself: it may have gone out. Never resend blindly.
@@ -139,23 +207,54 @@ export function createCards({
     }
   }
 
-  // ---- payments (custom style) ----
+  // A tip or a message pack: the row is written first, then the Stars invoice link is made.
+  async function createInvoice({ kind, creator, accountUserId, fanId, chatId, connectionId, stars, packMessages = null, why = null }) {
+    if (!Number.isInteger(stars) || stars < 1 || stars > 25000) throw new Error('Price must be from 1 to 25000 Stars');
+    const id = Number(db.prepare(
+      `INSERT INTO invoices (kind,creator,account_user_id,fan_id,chat_id,connection_id,stars,pack_messages,why,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    ).run(kind, creator, accountUserId, fanId, chatId, connectionId, stars, packMessages, why, now()).lastInsertRowid);
+    const link = await invoiceLink({
+      connectionId, stars,
+      title: kind === 'tip' ? 'Tip' : 'Message pack',
+      description: kind === 'tip' ? `A tip of ${stars} Stars` : `${packMessages} more messages`,
+      payload: `${kind === 'tip' ? 'v4t' : 'v4p'}:${id}`,
+    });
+    db.prepare('UPDATE invoices SET link=? WHERE id=?').run(link, id);
+    return { id, link };
+  }
+
+  // ---- payments ----
+
+  // The stored row a payment payload points at, or null.
+  function target(p) {
+    if (!p || p.style === 'telegram') return null;
+    if (p.style === 'custom') return offer(p.offerId) ?? null;
+    const inv = invoice(p.invoiceId);
+    return inv && inv.kind === p.style ? inv : null;
+  }
+  function paymentProblem(p, row, currency, amount, payer) {
+    if (!p || p.style === 'telegram') return 'bad_payload';
+    if (!row) return 'offer_not_found';
+    if (currency !== 'XTR') return 'wrong_currency';
+    if (amount !== row.stars) return 'wrong_amount';
+    if (payer !== row.fan_id) return 'wrong_payer';
+    return null;
+  }
 
   function checkPreCheckout(q) {
     const p = parsePayload(q?.invoice_payload);
-    if (!p || p.style !== 'custom') return 'bad_payload';
-    const o = offer(p.offerId);
-    if (!o) return 'offer_not_found';
-    if (o.status === 'paid' || o.status === 'delivered') return 'already_paid';
-    if (q.currency !== 'XTR') return 'wrong_currency';
-    if (q.total_amount !== o.stars) return 'wrong_amount';
-    if (q.from?.id !== o.fan_id) return 'wrong_payer';
-    return null;
+    if (!p || p.style === 'telegram') return 'bad_payload';
+    const row = target(p);
+    if (!row) return 'offer_not_found';
+    if (PAID.includes(row.status)) return 'already_paid';
+    return paymentProblem(p, row, q.currency, q.total_amount, q.from?.id) ?? (canSell(row) ? null : 'unavailable');
   }
   const FAN_TEXT = {
     bad_payload: 'This purchase link is not valid.', offer_not_found: 'This offer no longer exists.',
     already_paid: 'This was already unlocked.', wrong_currency: 'Only Telegram Stars can be used here.',
     wrong_amount: 'The price changed. Please open the latest card.', wrong_payer: 'This card was sent to someone else.',
+    unavailable: 'This is not available right now. Please try again later.',
   };
   async function handlePreCheckout(q) {
     const reason = checkPreCheckout(q);
@@ -166,86 +265,253 @@ export function createCards({
     return { ok: !reason, reason };
   }
 
+  const creatorOfItem = id => media.get(id)?.creator ?? null;
+  function writeLedger(f) {
+    return db.prepare(
+      `INSERT OR IGNORE INTO ledger (charge_id,provider_charge_id,offer_id,fan_id,stars,currency,payload,anomaly,created_at,kind,invoice_id,creator,account_user_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(f.charge, f.provider ?? null, f.offerId ?? null, f.fanId ?? null, f.stars ?? null, f.currency ?? null, f.payload ?? null, f.anomaly ?? null, now(),
+      f.kind ?? null, f.invoiceId ?? null, f.creator ?? null, f.accountUserId ?? null).changes > 0;
+  }
+  const bought = row => onPurchase({ kind: row.kind, fanId: row.fan_id, accountUserId: row.account_user_id });
+
   async function handleSuccessfulPayment(msg) {
     const sp = msg?.successful_payment;
     if (!sp?.telegram_payment_charge_id) throw new Error('successful_payment without a charge id');
     const p = parsePayload(sp.invoice_payload);
-    const o = p ? offer(p.offerId) : null;
-    let anomaly = null;
-    if (!p || p.style !== 'custom') anomaly = 'bad_payload';
-    else if (!o) anomaly = 'offer_not_found';
-    else if (sp.currency !== 'XTR') anomaly = 'wrong_currency';
-    else if (sp.total_amount !== o.stars) anomaly = 'wrong_amount';
-    else if (msg.from?.id !== o.fan_id) anomaly = 'wrong_payer';
-    else if (o.status === 'paid' || o.status === 'delivered') anomaly = 'already_paid';
+    const row = target(p);
+    const isInvoice = Boolean(p && (p.style === 'tip' || p.style === 'credits'));
+    let anomaly = paymentProblem(p, row, sp.currency, sp.total_amount, msg.from?.id);
+    if (!anomaly && PAID.includes(row.status)) anomaly = 'already_paid';
+    const o = row && !isInvoice ? row : null;
+    const inv = row && isInvoice ? row : null;
 
     const out = tx(db, () => {
-      const ins = db.prepare(
-        `INSERT OR IGNORE INTO ledger (charge_id,provider_charge_id,offer_id,fan_id,stars,currency,payload,anomaly,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
-      ).run(sp.telegram_payment_charge_id, sp.provider_payment_charge_id ?? null, o?.id ?? null, msg.from?.id ?? null,
-        sp.total_amount ?? null, sp.currency ?? null, sp.invoice_payload ?? null, anomaly, now());
-      if (!ins.changes) return { duplicate: true, anomaly: null, offerId: o?.id ?? null };
-      if (!anomaly) {
+      const fresh = writeLedger({
+        charge: sp.telegram_payment_charge_id, provider: sp.provider_payment_charge_id, offerId: o?.id, invoiceId: inv?.id,
+        fanId: msg.from?.id, stars: sp.total_amount, currency: sp.currency, payload: sp.invoice_payload, anomaly,
+        kind: inv ? inv.kind : 'media', creator: inv ? inv.creator : o ? creatorOfItem(o.item_id) : null, accountUserId: row?.account_user_id,
+      });
+      if (!fresh) return { duplicate: true, anomaly: null, offerId: o?.id ?? null, invoiceId: inv?.id ?? null };
+      if (!anomaly && o) {
         setOffer(o.id, { status: 'paid', paid_at: now() });
         db.prepare("INSERT OR IGNORE INTO outbox (offer_id,status,next_attempt_at,created_at) VALUES (?,'pending',?,?)").run(o.id, now(), now());
       }
-      return { duplicate: false, anomaly, offerId: o?.id ?? null };
+      if (!anomaly && inv) {
+        db.prepare("UPDATE invoices SET status='paid', paid_at=? WHERE id=?").run(now(), inv.id);
+        if (inv.kind === 'credits') {
+          db.prepare('UPDATE fans SET credit_balance = credit_balance + ?, wall_at = NULL WHERE account_user_id=? AND fan_id=?')
+            .run(inv.pack_messages ?? 0, inv.account_user_id, inv.fan_id);
+        }
+      }
+      if (!anomaly) bought(inv ?? o);
+      return { duplicate: false, anomaly, offerId: o?.id ?? null, invoiceId: inv?.id ?? null };
     });
     if (out.anomaly) log(`payment ${sp.telegram_payment_charge_id} recorded with anomaly ${out.anomaly}`);
-    if (!out.duplicate && !out.anomaly && deliverInline) await processDue();
+    if (!out.duplicate && !out.anomaly && o && deliverInline) await processDue();
     return out;
+  }
+
+  // A fan bought native paid media. Telegram unlocks it itself, we only record it.
+  // The update carries no charge id, so the row is keyed on offer and fan.
+  function handlePurchasedMedia(pm) {
+    const payer = pm?.from?.id;
+    const payload = pm?.paid_media_payload;
+    if (!Number.isInteger(payer) || typeof payload !== 'string') throw new Error('purchased_paid_media without a payer or payload');
+    const p = parsePayload(payload);
+    const o = p?.style === 'telegram' ? offer(p.offerId) : null;
+    const anomaly = p?.style !== 'telegram' ? 'bad_payload' : !o ? 'offer_not_found' : payer !== o.fan_id ? 'wrong_payer' : null;
+    return tx(db, () => {
+      const fresh = writeLedger({
+        charge: `pm:${payload}:${payer}`, offerId: o?.id, fanId: payer, stars: o?.stars, currency: 'XTR', payload, anomaly,
+        kind: 'media', creator: o ? creatorOfItem(o.item_id) : null, accountUserId: o?.account_user_id,
+      });
+      if (!fresh) return { duplicate: true, anomaly: null, offerId: o?.id ?? null };
+      if (!anomaly) {
+        const t = now();
+        setOffer(o.id, { status: 'delivered', paid_at: t, delivered_at: t, error: null });
+        bought(o);
+      }
+      if (anomaly) log(`paid media purchase recorded with anomaly ${anomaly}`);
+      return { duplicate: false, anomaly, offerId: o?.id ?? null };
+    });
   }
 
   async function handleUpdate(update) {
     if (update?.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query);
-    if (update?.message?.successful_payment) return handleSuccessfulPayment(update.message);
+    const msg = update?.message?.successful_payment ? update.message : update?.business_message?.successful_payment ? update.business_message : null;
+    if (msg) return handleSuccessfulPayment(msg);
+    if (update?.purchased_paid_media) return handlePurchasedMedia(update.purchased_paid_media);
     return null;
+  }
+
+  // ---- refunds ----
+
+  // Records that a charge was refunded (by us, or reported by Telegram). Stops delivery of that offer.
+  function markRefunded(ledgerId) {
+    return tx(db, () => {
+      const r = db.prepare('SELECT * FROM ledger WHERE id=?').get(ledgerId);
+      if (!r || r.refunded_at) return false;
+      db.prepare('UPDATE ledger SET refunded_at=? WHERE id=?').run(now(), r.id);
+      if (r.anomaly) return true; // an extra or odd charge: the offer itself is untouched
+      if (r.offer_id) {
+        setOffer(r.offer_id, { status: 'refunded' });
+        db.prepare("UPDATE outbox SET gave_up_at=?, last_error='refunded' WHERE offer_id=? AND status='pending'").run(now(), r.offer_id);
+      }
+      if (r.invoice_id) {
+        const inv = invoice(r.invoice_id);
+        db.prepare("UPDATE invoices SET status='refunded' WHERE id=?").run(inv.id);
+        if (inv.kind === 'credits') {
+          db.prepare('UPDATE fans SET credit_balance = MAX(0, credit_balance - ?) WHERE account_user_id=? AND fan_id=?')
+            .run(inv.pack_messages ?? 0, inv.account_user_id, inv.fan_id);
+        }
+      }
+      return true;
+    });
+  }
+  function handleRefundedPayment(rp) {
+    const r = db.prepare('SELECT id FROM ledger WHERE charge_id=?').get(rp?.telegram_payment_charge_id ?? '');
+    return r ? markRefunded(r.id) : false;
+  }
+
+  // Native paid media has no charge id in its update: find it in the bot's Star transactions.
+  async function findPaidMediaCharge(row) {
+    for (let offset = 0; offset < 20000; offset += 100) {
+      const page = await tg.call('getStarTransactions', { offset, limit: 100 });
+      const list = page?.transactions ?? [];
+      const hit = list.find(t => t.source?.user?.id === row.fan_id && t.source?.paid_media_payload === row.payload);
+      if (hit) return hit.id;
+      if (list.length < 100) break;
+    }
+    return null;
+  }
+
+  async function refund(ledgerId) {
+    const r = db.prepare('SELECT * FROM ledger WHERE id=?').get(ledgerId);
+    if (!r) throw new CardError(404, 'No such payment.');
+    if (r.refunded_at) throw new CardError(409, 'This payment was already refunded.');
+    if (refunding.has(r.id)) throw new CardError(409, 'A refund for this payment is already running.');
+    refunding.add(r.id);
+    try {
+      const charge = r.charge_id.startsWith('pm:') ? await findPaidMediaCharge(r) : r.charge_id;
+      if (!charge) throw new CardError(409, 'Telegram lists no charge for this purchase, so it can not be refunded from here.');
+      try {
+        await tg.call('refundStarPayment', { user_id: r.fan_id, telegram_payment_charge_id: charge });
+      } catch (e) {
+        if (!/ALREADY_REFUNDED/i.test(e.description ?? '')) {
+          throw new CardError(502, e.ambiguous ? 'Telegram did not answer. The refund may or may not have happened. Try again: a second refund is refused by Telegram.' : `Telegram refused the refund: ${e.description || e.message}`);
+        }
+      }
+      markRefunded(r.id);
+      return { refunded: true, payment_id: r.id, stars: r.stars };
+    } finally { refunding.delete(r.id); }
+  }
+
+  // ---- manual actions on stuck offers ----
+
+  // unknown or send_failed: send a new card. paid or delivered: send the clean files again.
+  async function resend(offerId) {
+    const o = offer(offerId);
+    if (!o) throw new CardError(404, 'No such offer.');
+    const cid = connectionFor(o);
+    if (!cid) throw new CardError(409, 'That account is not connected right now.');
+    if (o.status === 'unknown' || o.status === 'send_failed') {
+      const was = o.status;
+      setOffer(o.id, { status: 'replaced' }); // claimed first, so two calls can not both send
+      const r = await sendCard({
+        itemIds: offerItems(o).map(x => x.item_id), chatId: o.chat_id, connectionId: cid, fanId: o.fan_id,
+        caption: o.caption ?? undefined, stars: o.stars, cardStyle: o.requested_style, kind: o.kind, step: o.step,
+        why: `resent by the owner (offer ${o.id} was ${was})`, configVersion: o.config_version, accountUserId: o.account_user_id,
+      });
+      setOffer(o.id, { replaced_by: r.offerId });
+      return { action: 'card', offer_id: r.offerId, status: r.status, error: r.error ?? null };
+    }
+    if (o.status === 'paid' || o.status === 'delivered') {
+      tx(db, () => {
+        db.prepare('UPDATE offer_items SET delivered_at=NULL WHERE offer_id=?').run(o.id);
+        db.prepare(
+          `INSERT INTO outbox (offer_id,status,next_attempt_at,created_at) VALUES (?,'pending',?,?)
+           ON CONFLICT(offer_id) DO UPDATE SET status='pending', attempts=0, next_attempt_at=excluded.next_attempt_at, gave_up_at=NULL, last_error=NULL, done_at=NULL`,
+        ).run(o.id, now(), now());
+        setOffer(o.id, { status: 'paid' });
+      });
+      await processDue();
+      return { action: 'delivery', offer_id: o.id, status: offer(o.id).status, error: null };
+    }
+    throw new CardError(409, `An offer in state "${o.status}" can not be resent.`);
+  }
+
+  // The owner looked at the chat and says what really happened.
+  function resolve(offerId, outcome) {
+    const o = offer(offerId);
+    if (!o) throw new CardError(404, 'No such offer.');
+    if (o.status === 'unknown' && (outcome === 'sent' || outcome === 'not_sent')) {
+      setOffer(o.id, outcome === 'sent' ? { status: 'sent', sent_at: now(), error: null } : { status: 'send_failed' });
+    } else if (o.status === 'paid' && outcome === 'delivered') {
+      tx(db, () => {
+        db.prepare("UPDATE outbox SET status='done', done_at=?, gave_up_at=NULL, last_error=NULL WHERE offer_id=?").run(now(), o.id);
+        setOffer(o.id, { status: 'delivered', delivered_at: now() });
+      });
+    } else throw new CardError(409, `An offer in state "${o.status}" can not be marked "${outcome}". Use sent or not_sent for unknown offers, delivered for paid ones.`);
+    return { offer_id: o.id, status: offer(o.id).status };
   }
 
   // ---- delivery outbox ----
 
+  // Sends every item not yet delivered, marking each one right after it goes out.
   async function deliver(row) {
     const o = offer(row.offer_id);
-    const item = media.get(o.item_id);
-    const file = media.abs(item.clean_path);
-    return sendMedia(item.type, item, 'clean', ref => ({
-      fields: {
-        chat_id: o.chat_id, business_connection_id: o.connection_id, protect_content: protectContent,
-        ...(ref ? { [item.type]: ref } : {}),
-        ...(item.type === 'video' ? { supports_streaming: true } : {}),
-      },
-      files: ref ? [] : [{ field: item.type, path: file }],
-    }));
+    const cid = connectionFor(o);
+    if (!cid) throw new SendBlocked('the account is not connected');
+    for (const part of offerItems(o)) {
+      if (part.delivered_at) continue;
+      const item = media.get(part.item_id);
+      const file = media.abs(item.clean_path);
+      await sendMedia(item.type, item, 'clean', ref => ({
+        fields: {
+          chat_id: o.chat_id, business_connection_id: cid, protect_content: protectContent,
+          ...(ref ? { [item.type]: ref } : {}),
+          ...(item.type === 'video' ? { supports_streaming: true } : {}),
+        },
+        files: ref ? [] : [{ field: item.type, path: file }],
+      }));
+      if (part.pos !== null) db.prepare('UPDATE offer_items SET delivered_at=? WHERE offer_id=? AND pos=?').run(now(), o.id, part.pos);
+    }
   }
 
   async function attempt(row) {
     try {
       await deliver(row);
     } catch (e) {
-      const attempts = row.attempts + 1;
-      db.prepare('UPDATE outbox SET attempts=?, next_attempt_at=?, last_error=? WHERE id=?')
-        .run(attempts, now() + backoff(attempts), String(e.message).slice(0, 300), row.id);
-      log(`delivery for offer ${row.offer_id} failed (attempt ${attempts}): ${e.message}`);
+      // Refused by us (emergency stop, account not connected): hold it, do not use up a try.
+      const held = e instanceof SendBlocked;
+      const attempts = row.attempts + (held ? 0 : 1);
+      const gaveUp = !held && attempts >= maxAttempts ? now() : null;
+      db.prepare('UPDATE outbox SET attempts=?, next_attempt_at=?, last_error=?, gave_up_at=? WHERE id=?')
+        .run(attempts, now() + (held ? 30000 : backoff(attempts)), String(e.message).slice(0, 300), gaveUp, row.id);
+      log(`delivery for offer ${row.offer_id} ${held ? 'held' : `failed (attempt ${attempts})`}: ${e.message}`);
+      if (gaveUp) log(`delivery for offer ${row.offer_id} gave up after ${attempts} tries. Use resend.`);
       return false;
     }
     tx(db, () => {
       db.prepare("UPDATE outbox SET status='done', done_at=?, last_error=NULL WHERE id=?").run(now(), row.id);
-      setOffer(row.offer_id, { status: 'delivered', delivered_at: now() });
+      if (offer(row.offer_id).status !== 'refunded') setOffer(row.offer_id, { status: 'delivered', delivered_at: now() });
     });
     return true;
   }
 
+  const OPEN = "status='pending' AND gave_up_at IS NULL";
+
   // Try every due outbox row once. Returns how many were delivered.
   async function processDue() {
-    const rows = db.prepare("SELECT * FROM outbox WHERE status='pending' AND next_attempt_at<=? ORDER BY id").all(now());
+    const rows = db.prepare(`SELECT * FROM outbox WHERE ${OPEN} AND next_attempt_at<=? ORDER BY id`).all(now());
     let delivered = 0;
     for (const row of rows) {
       if (inflight.has(row.id)) continue;
       inflight.add(row.id);
       try {
         const fresh = db.prepare('SELECT * FROM outbox WHERE id=?').get(row.id);
-        if (fresh.status === 'pending' && (await attempt(fresh))) delivered++;
+        if (fresh.status === 'pending' && !fresh.gave_up_at && (await attempt(fresh))) delivered++;
       } finally { inflight.delete(row.id); }
     }
     return delivered;
@@ -254,16 +520,16 @@ export function createCards({
   function ensureOutbox() {
     db.prepare("INSERT OR IGNORE INTO outbox (offer_id,status,next_attempt_at,created_at) SELECT id,'pending',?,? FROM offers WHERE status='paid'").run(now(), now());
   }
-  const pendingCount = () => db.prepare("SELECT COUNT(*) AS c FROM outbox WHERE status='pending'").get().c;
+  const pendingCount = () => db.prepare(`SELECT COUNT(*) AS c FROM outbox WHERE ${OPEN}`).get().c;
 
   // Keep trying (with backoff) until nothing is pending, or maxRounds is used up.
   async function drain({ maxRounds = Infinity } = {}) {
     ensureOutbox();
     for (let round = 0; round < maxRounds; round++) {
       await processDue();
-      const next = db.prepare("SELECT MIN(next_attempt_at) AS m, COUNT(*) AS c FROM outbox WHERE status='pending'").get();
+      const next = db.prepare(`SELECT MIN(next_attempt_at) AS m, COUNT(*) AS c FROM outbox WHERE ${OPEN}`).get();
       if (!next.c) return { pending: 0 };
-      await sleep(Math.max(next.m - now(), 10));
+      if (round + 1 < maxRounds) await sleep(Math.max(next.m - now(), 10));
     }
     return { pending: pendingCount() };
   }
@@ -278,5 +544,8 @@ export function createCards({
     return () => clearInterval(h);
   }
 
-  return { sendCard, handleUpdate, handlePreCheckout, handleSuccessfulPayment, processDue, drain, resumePending, startOutboxTimer, pendingCount };
+  return {
+    sendCard, createInvoice, handleUpdate, handlePreCheckout, handleSuccessfulPayment, handlePurchasedMedia, handleRefundedPayment,
+    refund, resend, resolve, ensureOutbox, processDue, drain, resumePending, startOutboxTimer, pendingCount,
+  };
 }

@@ -31,7 +31,7 @@ test('the schema sends min and max for every number and marks starting values', 
   assert.deepEqual([f.send_gap_seconds.min, f.send_gap_seconds.max], [20, 120]);
   for (const k of ['offer_every', 'min_minutes_between', 'max_per_day', 'reply_delay_min']) assert.match(f[k].description, /starting value/i);
   assert.match(SCHEMA.blocks.bundle.fields.after_ignored.description, /starting value/i);
-  assert.equal(SCHEMA.features.length, 11);
+  assert.equal(SCHEMA.features.length, 12);
   assert.ok(!/[–—]/.test(JSON.stringify(SCHEMA)));
 });
 

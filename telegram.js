@@ -41,11 +41,12 @@ export function createTelegram({
     return { body: form, headers: {} };
   }
 
-  async function once(method, fields, files) {
+  async function once(method, fields, files, { signal, timeoutMs: wait = timeoutMs } = {}) {
     const { body, headers } = buildBody(fields, files);
     let res;
     try {
-      res = await fetchImpl(`${base}/bot${token}/${method}`, { method: 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs) });
+      const limit = AbortSignal.timeout(wait);
+      res = await fetchImpl(`${base}/bot${token}/${method}`, { method: 'POST', headers, body, signal: signal ? AbortSignal.any([signal, limit]) : limit });
     } catch (e) {
       const timeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';
       throw new TelegramError(`${method}: ${timeout ? 'timeout' : 'network error'}`, { kind: timeout ? 'timeout' : 'network', method });
@@ -69,7 +70,7 @@ export function createTelegram({
     if (SEND_LIKE.test(method) && opts.sender !== SENDER_KEY) throw new Error(`${method} may only be called through send.js`);
     for (let attempt = 0; ; attempt++) {
       try {
-        return await once(method, fields, files);
+        return await once(method, fields, files, opts);
       } catch (e) {
         if (e.kind === 'rate_limit' && attempt < max429) {
           log(`429 on ${method}, waiting ${e.retryAfter}s`);
