@@ -52,7 +52,7 @@ export function loadConfig(env = process.env) {
     modelBaseUrl: env.V4_MODEL_BASE_URL || 'https://openrouter.ai/api/v1',
     modelApiKey: env.V4_MODEL_API_KEY || '',
     forceStop: bool(env.V4_STOP, false),
-    buttonText: env.V4_BUTTON_TEXT || 'Unlock for {stars} Stars',
+    buttonText: env.V4_BUTTON_TEXT || '🔓 Unlock ⭐{stars}',
     protectContent: bool(env.V4_PROTECT_CONTENT, true),
   };
 }

@@ -10,8 +10,8 @@ const SCRIPT = path.join(ROOT, 'tools', 'preview', 'preview.py');
 export function strengthParams(strength = 1) {
   const s = Math.max(1, strength);
   return {
-    baseSigma: 4 * (1 + 0.25 * (s - 1)),
-    regionSigma: 45 * s,
+    baseSigma: 18 * (1 + 0.25 * (s - 1)),
+    regionSigma: 90 * s,
     pad: Math.min(0.8, 0.2 + 0.1 * (s - 1)),
     thr: Math.max(0.1, 0.25 - 0.05 * (s - 1)),
   };

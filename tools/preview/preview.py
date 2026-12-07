@@ -50,7 +50,7 @@ def make_preview(img, detect, base_sigma=4.0, region_sigma=45.0, pad=0.20, width
         info.update(cover=1.0, fallback=True, needs_check=True)
         return strong, info
     base = cv2.GaussianBlur(img, (0, 0), base_s) if base_s > 0 else img
-    mask = B.make_mask([B.pad(b, W, H, pad) for b in boxes], W, H, feather=max(6, W // 70))
+    mask = B.make_mask([B.pad(b, W, H, pad) for b in boxes], W, H, feather=max(20, W // 12))
     a = mask[..., None]
     out = (base.astype(np.float32) * (1 - a) + strong.astype(np.float32) * a).astype(np.uint8)
     info.update(cover=round(float((mask > .5).mean()), 3), fallback=False, needs_check=False)

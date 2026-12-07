@@ -9,6 +9,8 @@ export class ModelError extends Error {
 
 export function createModel({ baseUrl, apiKey, timeoutMs = 30000, fetchImpl = globalThis.fetch }) {
   const base = String(baseUrl).replace(/\/+$/, '');
+  // Chat replies need no thinking step. Left on, it can use the whole token limit and send no text.
+  const extra = /\/\/openrouter\.ai\//.test(`${base}/`) ? { reasoning: { enabled: false } } : {};
   return {
     ready: Boolean(apiKey),
     async complete({ model, system, messages, maxTokens = 600 }) {
@@ -18,7 +20,7 @@ export function createModel({ baseUrl, apiKey, timeoutMs = 30000, fetchImpl = gl
         res = await fetchImpl(`${base}/chat/completions`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-          body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, ...messages], max_tokens: maxTokens }),
+          body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, ...messages], max_tokens: maxTokens, ...extra }),
           signal: AbortSignal.timeout(timeoutMs),
         });
         json = await res.json();

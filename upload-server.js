@@ -1,5 +1,6 @@
 // Dashboard and API server. Listens on V4_UPLOAD_HOST (default 127.0.0.1), every API call needs V4_UPLOAD_TOKEN.
 import http from 'node:http';
+import net from 'node:net';
 import { createWriteStream, readFileSync, existsSync, mkdirSync, rmSync, createReadStream, statSync, openSync, readSync, closeSync, readdirSync } from 'node:fs';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -11,6 +12,8 @@ import { createPreviewRunner } from './preview.js';
 import { createStore, ApiError } from './templates.js';
 import { createConfigApi } from './config-api.js';
 import { createSales } from './sales.js';
+import { createRuntime } from './runtime.js';
+import { createBotApi } from './bot-api.js';
 
 export const LIMITS = { photo: 10 * 1024 * 1024, video: 50 * 1024 * 1024 }; // Telegram bot upload limits
 const PAGE_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
@@ -45,7 +48,7 @@ function magicOk(file, type) {
 }
 
 export function createUploadServer({ media, runPreview, token, host = '127.0.0.1', port = 3100, allowedHosts = [], tmpDir, publicDir = path.join(ROOT, 'public'), log = () => {},
-  store, apiReadKey = '', apiWriteKey = '', readOnly = false, settingsInfo = {} }) {
+  store, apiReadKey = '', apiWriteKey = '', readOnly = false, settingsInfo = {}, runtime }) {
   if (typeof token !== 'string' || token.length < 8) throw new Error('V4_UPLOAD_TOKEN must be set (at least 8 characters)');
   for (const [name, k] of [['V4_API_READ_KEY', apiReadKey], ['V4_API_WRITE_KEY', apiWriteKey]]) {
     if (k && (k.length < 16 || k === token)) throw new Error(`${name} must be at least 16 characters and different from V4_UPLOAD_TOKEN`);
@@ -98,6 +101,7 @@ export function createUploadServer({ media, runPreview, token, host = '127.0.0.1
     if (!size) return {};
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'Body must be JSON'); }
   }
+  const botApi = runtime && store ? createBotApi({ runtime, store, readOnly, readJson }) : null;
   const item = id => {
     const it = media.get(id);
     if (!it) throw new HttpError(404, 'Item not found');
@@ -167,6 +171,7 @@ export function createUploadServer({ media, runPreview, token, host = '127.0.0.1
     const auth = authed(req);
     if (!auth) throw new HttpError(401, 'Token missing or wrong');
     if (configApi && await configApi(req, res, url, auth)) return;
+    if (botApi && await botApi(req, res, url, auth)) return;
     const p = url.pathname;
     const get = req.method === 'GET';
     let m;
@@ -248,21 +253,39 @@ export function createUploadServer({ media, runPreview, token, host = '127.0.0.1
 
 // ---- start from the command line ----
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // Node's 250 ms per address is too short on slow links and made every Telegram call time out.
+  net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
   loadEnvFile();
   const cfg = loadConfig();
   const db = openDb(cfg.dbFile);
   const media = createMedia(db, { dataDir: cfg.dataDir });
   const store = createStore(db, { mediaCreator: id => media.get(id)?.creator ?? null });
   const runPreview = createPreviewRunner({ python: cfg.previewPython, ffmpeg: process.env.V4_FFMPEG });
+  const log = m => console.error(`${new Date().toISOString()} ${m}`);
+  const runtime = createRuntime({ cfg, db, media, store, log });
   const app = createUploadServer({
-    media, runPreview, store, token: cfg.uploadToken, apiReadKey: cfg.apiReadKey, apiWriteKey: cfg.apiWriteKey, readOnly: cfg.readOnly,
+    media, runPreview, store, runtime, token: cfg.uploadToken, apiReadKey: cfg.apiReadKey, apiWriteKey: cfg.apiWriteKey, readOnly: cfg.readOnly,
     settingsInfo: { botTokenSet: Boolean(cfg.botToken), host: cfg.host, port: cfg.port }, host: cfg.host, port: cfg.port, allowedHosts: cfg.allowedHosts,
     tmpDir: path.join(cfg.dataDir, 'tmp'), log: console.error,
   });
   const addr = await app.listen();
   if (!['127.0.0.1', '::1', 'localhost'].includes(cfg.host)) console.log(`WARNING: bound to ${cfg.host}. Only publish this port to a trusted network.`);
   console.log(`Dashboard: http://${addr.address === '::1' ? '[::1]' : addr.address}:${addr.port}/  (data: ${cfg.dataDir})`);
-  const stop = () => app.close().then(() => process.exit(0));
+  const { bot, control, model } = runtime;
+  if (!bot) console.log('Bot: not started (V4_BOT_TOKEN is not set).');
+  else {
+    console.log(`Bot: starting. Test mode ${control.testMode().on ? 'on' : 'OFF'}${control.stopped() ? ', emergency stop ON' : ''}.`);
+    if (!model.ready) console.log('Bot: V4_MODEL_API_KEY is not set, so it cannot write replies.');
+    bot.run().catch(e => { log(`bot stopped: ${e.message}`); process.exit(1); });
+  }
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    await bot?.stop();
+    await app.close();
+    process.exit(0);
+  };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }

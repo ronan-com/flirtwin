@@ -14,6 +14,9 @@ export async function startFakeTelegram() {
     sendPaidMedia: () => ({ message_id: ++n, paid_media: { star_count: 1, paid_media: [{ type: 'photo', photo: [{ file_id: `PAID${n}` }] }] } }),
     createInvoiceLink: () => `https://t.me/$fakeinvoice${++n}`,
     answerPreCheckoutQuery: () => true,
+    sendMessage: () => ({ message_id: ++n }),
+    getMe: () => ({ id: 4242, username: 'test_bot' }),
+    getUpdates: () => [],
   };
 
   const server = http.createServer(async (req, res) => {

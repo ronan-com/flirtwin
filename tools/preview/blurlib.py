@@ -63,11 +63,11 @@ def make_mask(boxes, W, H, feather):
     m = np.zeros((H, W), np.float32)
     for b in boxes:
         x0, y0, x1, y1 = [int(round(v)) for v in b]
-        cv2.rectangle(m, (x0, y0), (x1, y1), 1.0, -1)
+        # soft oval, a little bigger than the box, so there is no visible square
+        cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+        cv2.ellipse(m, (cx, cy), (int((x1 - x0) * 0.68), int((y1 - y0) * 0.68)), 0, 0, 360, 1.0, -1)
     if m.any():
         k = int(feather) * 2 + 1
-        er = np.ones((int(feather), int(feather)), np.uint8)
-        m = cv2.erode(m, er)
         m = cv2.GaussianBlur(m, (k, k), feather / 2.0)
     return m
 

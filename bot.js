@@ -174,7 +174,8 @@ export function createBot({
     if (row || typeof connectionId !== 'string' || !connectionId) return row;
     if (now() - (unknownConnections.get(connectionId) ?? -Infinity) < 300000) return null;
     try {
-      accounts.onConnection(await tg.call('getBusinessConnection', { business_connection_id: connectionId }));
+      const bc = await tg.call('getBusinessConnection', { business_connection_id: connectionId });
+      if (!accounts.onConnection(bc).ok) log(`message for an account that is not registered (account ${bc?.user?.id})`);
     } catch (e) {
       if (e.ambiguous || e.kind === 'rate_limit') throw e;
     }
@@ -193,7 +194,8 @@ export function createBot({
     const acc = row.account_user_id;
     if (!Number.isInteger(fanId) || fanId <= 0 || fanId === acc || msg.sender_business_bot) return;
     const { config } = live(row.creator);
-    if (!config?.features.bot || !control.fanAllowed(fanId)) return;
+    if (!control.fanAllowed(fanId)) return void (msg.from?.id === fanId && log(`not on the test list: fan ${fanId} wrote to ${row.creator}`));
+    if (!config?.features.bot) return;
     const sentAt = Math.min(now(), msg.date ? msg.date * 1000 : now());
 
     if (msg.from?.id === acc) { // typed on the account itself
@@ -303,7 +305,7 @@ export function createBot({
     state.last_update_at = now();
     if (u.business_connection) {
       const r = accounts.onConnection(u.business_connection);
-      if (!r.ok) log(`business connection ignored: ${r.reason}`);
+      if (!r.ok) log(`business connection ignored: ${r.reason} (account ${u.business_connection.user?.id})`);
       unknownConnections.delete(u.business_connection.id);
       return;
     }
@@ -318,7 +320,8 @@ export function createBot({
     if (u.edited_business_message) return onEdited(u.edited_business_message);
     if (u.deleted_business_messages) return onDeleted(u.deleted_business_messages);
     if (u.callback_query) return onCallback(u.callback_query);
-    // Anything else, including messages in the bot's own chat, gets no answer.
+    // Anything else, including messages in the bot's own chat, gets no answer. In test mode the sender id is noted for setup.
+    if (u.message?.from && control.testMode().on) log(`message in the bot's own chat from user ${u.message.from.id}, not answered`);
   }
 
   // ---- turns ----

@@ -40,7 +40,7 @@ const fileIdRejected = e => e instanceof TelegramError && e.kind === 'api' && e.
 export function createCards({
   db, media, tg, now = () => Date.now(),
   sleep = ms => new Promise(r => setTimeout(r, ms)), log = () => {},
-  buttonText = 'Unlock for {stars} Stars', protectContent = true, deliverInline = true,
+  buttonText = '🔓 Unlock ⭐{stars}', protectContent = true, deliverInline = true,
   maxAttempts = 12,
   connectionFor = row => row.connection_id, // the live connection id for a stored offer, or null
   canSell = () => true, // may this stored offer or invoice still be paid
