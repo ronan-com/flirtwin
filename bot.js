@@ -1,6 +1,8 @@
 // The bot runtime: long polling, chat replies, selling, follow-ups, tips, message packs and delivery.
 // It serves only registered Business accounts and only ever sends inside Business chats (send.js).
 // Everything it must remember is in the database, so a restart carries on where it stopped.
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { tx, kvGet, kvSet } from './db.js';
 import { createCards } from './cards.js';
 import { createPacer, businessSend, businessEdit, MIN_GAP_MS } from './send.js';
@@ -18,7 +20,7 @@ const TIP_WAIT_MS = 600000;
 const BACK = '« Back';
 
 const UNDERAGE = /\b(?:i\s*am|i['’]?m)\s+(?:only\s+|just\s+)?(?:a\s+minor|under\s*age|under\s*18|(?:1[0-7]|[7-9])(?![\d'’])(?!\s*(?:[.:\/]\d|\/|%|mins?\b|minutes?|hours?|hrs?\b|seconds?|secs?\b|days?|weeks?|months?|inch|cm\b|km\b|miles?|feet|ft\b|lbs?\b|kg\b|years? (?:older|younger|into|in\b)|out of|times)))/i;
-const ASKS_IF_AI = /\b(?:are|r)\s+(?:you|u|this)\s+(?:even\s+|really\s+|actually\s+)?(?:a\s+|an\s+)?(?:real\b|bot|ai\b|a\.i\.|robot|human|chat ?bot|computer)|\bis (?:this|that) (?:a |an )?(?:bot|ai\b|robot|real person|automated)|\bam i (?:talking|chatting|speaking|texting) (?:to|with)\b|\b(?:you(?:'|’)?re|ur|youre) (?:a |an )?(?:bot|ai|robot)\b/i;
+const ASKS_IF_AI = /\b(?:are|r)\s+(?:you|u|this)\s+(?:even\s+|really\s+|actually\s+)?(?:a\s+|an\s+)?(?:real\b|bot|ai\b|a\.i\.|robot|human|chat ?bot|computer)|\bis (?:this|that) (?:a |an )?(?:bot|ai\b|robot|real person|automated)|\bam i (?:talking|chatting|speaking|texting) (?:to|with)\b|\b(?:you(?:'|’)?re|ur|youre) (?:a |an )?(?:bot|ai|robot)\b|\b(?:you|u) (?:a |an )(?:bot|ai|robot|real person|real human|human)\b|\b(?:you|u) real\s*(?:\?|$)|\bthis (?:is )?(?:a |an )?(?:bot|ai|robot|automated)\b|^\s*(?:a )?(?:bot|ai|robot)\s*\?+\s*$/i;
 export const saysUnderage = text => UNDERAGE.test(String(text ?? ''));
 export const asksIfAi = text => ASKS_IF_AI.test(String(text ?? ''));
 
@@ -68,7 +70,7 @@ export async function testLine({ model, config, message, history = [], offerDue 
 export function createBot({
   db, store, media, accounts, control, tg, model,
   now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)), random = Math.random, log = () => {},
-  buttonText, protectContent = true,
+  buttonText, protectContent = true, shopLink = '', dataDir = '', makeBundle = null,
 }) {
   const state = { running: false, stopping: false, bot_username: null, started_at: null, last_poll_at: null, last_update_at: null, last_error: null, last_model_error: null };
   const lanes = new Map(); // account -> { tail, keys }
@@ -113,7 +115,7 @@ export function createBot({
   const connectionFor = o => { const a = accountOf(o); return a?.active === 1 ? a.connection_id : null; };
 
   const cards = createCards({
-    db, media, tg, now, sleep, log, protectContent, ...(buttonText ? { buttonText } : {}), deliverInline: false,
+    db, media, tg, now, sleep, log, protectContent, makeBundle, ...(buttonText ? { buttonText } : {}), deliverInline: false,
     connectionFor,
     canSell: row => !control.stopped() && connectionFor(row) !== null,
     onPurchase: ({ kind, fanId, accountUserId }) => {
@@ -402,15 +404,18 @@ export function createBot({
   }
 
   async function sendOffer(ctx, { offer, why }) {
-    const { row, fan, version } = ctx;
+    const { row, fan, version, config } = ctx;
     const acc = row.account_user_id;
     const stars = control.price(offer.stars);
+    // The catalogue link only when there is a catalogue for this creator to open.
+    const catalogue = shopLink && existsSync(path.join(dataDir, 'shop', `${row.creator}.json`));
     const r = await cards.sendCard({
       itemIds: offer.media, chatId: fan.chat_id, connectionId: row.connection_id, fanId: fan.fan_id,
       caption: offer.line || undefined, stars, cardStyle: offer.card ?? media.get(offer.media[0]).card_style,
       kind: offer.kind, step: offer.step, configVersion: version, accountUserId: acc,
       why: stars === offer.stars ? why : `${why}, test mode price cap (${offer.stars} to ${stars})`,
-      guard: guardFor(acc, fan.fan_id),
+      guard: guardFor(acc, fan.fan_id), button: config.card?.button,
+      shopLink: config.card?.vip_link || (catalogue ? `${shopLink}?startapp=${acc}&mode=compact` : null),
     });
     if (r.status === 'send_failed') return;
     setFan(acc, fan.fan_id, { msgs_since_offer: 0 });

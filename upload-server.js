@@ -73,7 +73,7 @@ export function createUploadServer({ media, runPreview, token, host = '127.0.0.1
   const view = it => ({
     id: it.id, creator: it.creator, type: it.type, label: it.label, stars: it.stars, card_style: it.card_style,
     preview_status: it.preview_status, box_count: it.box_count, cover: it.cover, redo_count: it.redo_count,
-    preview_note: it.preview_note, has_preview: Boolean(it.preview_path), created_at: it.created_at, updated_at: it.updated_at,
+    preview_note: it.preview_note, has_preview: Boolean(it.preview_path), has_clip: Boolean(media.clipPath(it)), created_at: it.created_at, updated_at: it.updated_at,
   });
 
   const same = (a, b) => { const x = Buffer.from(a); return x.length === b.length && timingSafeEqual(x, b); };
@@ -115,12 +115,16 @@ export function createUploadServer({ media, runPreview, token, host = '127.0.0.1
     const old = it.preview_path ? media.abs(it.preview_path) : null;
     if (r.status === 'not_done') {
       rmSync(target, { force: true });
+      rmSync(target.replace(/\.jpg$/, '.mp4'), { force: true });
       // A failed redo keeps the previous preview and status.
       if (redo && it.preview_path) return media.get(it.id);
       return media.setPreview(it.id, { previewPath: null, status: 'none', note: r.note, redo });
     }
     const out = media.setPreview(it.id, { previewPath: target, status: r.status, boxes: r.boxes, cover: r.cover, note: r.note ?? null, redo });
-    if (old && old !== target) rmSync(old, { force: true });
+    if (old && old !== target) {
+      rmSync(old, { force: true });
+      rmSync(old.replace(/\.jpg$/, '.mp4'), { force: true });
+    }
     return out;
   }
 
@@ -186,7 +190,7 @@ export function createUploadServer({ media, runPreview, token, host = '127.0.0.1
       return json(res, 200, { items: items.map(view) });
     }
     if (req.method === 'POST' && p === '/api/upload') return json(res, 200, await upload(req, res, url));
-    if ((m = /^\/api\/items\/(\d+)(?:\/(preview|clean|approve|redo|reject|update))?$/.exec(p))) {
+    if ((m = /^\/api\/items\/(\d+)(?:\/(preview|clip|clean|approve|redo|reject|update))?$/.exec(p))) {
       const id = Number(m[1]);
       const act = m[2];
       if (get && !act) return json(res, 200, { item: view(item(id)) });
@@ -194,6 +198,11 @@ export function createUploadServer({ media, runPreview, token, host = '127.0.0.1
         const it = item(id);
         if (!it.preview_path) throw new HttpError(404, 'No preview yet');
         return sendFile(res, media.abs(it.preview_path), 'image/jpeg');
+      }
+      if (get && act === 'clip') {
+        const file = media.clipPath(item(id));
+        if (!file) throw new HttpError(404, 'No moving preview');
+        return sendFile(res, file, 'video/mp4');
       }
       if (get && act === 'clean') {
         const it = item(id);

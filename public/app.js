@@ -120,7 +120,7 @@ const pages = {
 
   async item() {
     const id = new URLSearchParams(location.search).get('id');
-    let blobUrl = null;
+    let blobUrl = null, clipUrl = null;
     const render = async () => {
       const { item } = await api('/api/items/' + id);
       $('title').textContent = '#' + item.id + ' ' + item.creator;
@@ -136,6 +136,15 @@ const pages = {
         const res = await api('/api/items/' + id + '/preview', { raw: true });
         blobUrl = URL.createObjectURL(await res.blob());
         img.src = blobUrl; img.hidden = false;
+      }
+      // A video goes out as the moving preview, so that is what gets checked before approving.
+      const clip = $('clip');
+      if (clipUrl) URL.revokeObjectURL(clipUrl);
+      clipUrl = null; clip.hidden = true;
+      if (item.has_clip) {
+        const res = await api('/api/items/' + id + '/clip', { raw: true });
+        clipUrl = URL.createObjectURL(await res.blob());
+        clip.src = clipUrl; clip.hidden = false; img.hidden = true;
       }
       $('approve').disabled = !['made', 'needs_check'].includes(item.preview_status);
       $('reject').disabled = item.preview_status === 'none';

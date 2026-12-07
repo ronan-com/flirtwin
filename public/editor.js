@@ -82,7 +82,7 @@ function field(path, def, o = {}) {
   } else if (def.type === 'enum') {
     const values = def.values_from === 'models' ? schema.models.map(m => m.id) : def.values;
     input = h('select', { id, onchange: ev => { setAt(draft, path, ev.target.value || null); edited(); } },
-      val ? null : h('option', { value: '' }, 'Pick one'), values.map(v => h('option', { value: v }, v)));
+      val ? null : h('option', { value: '' }, 'Pick one'), values.map(v => h('option', { value: v }, def.value_labels?.[v] ?? v)));
     input.value = val || '';
   } else { // text or lines
     const long = def.type === 'lines' || def.max > 300;
@@ -218,6 +218,12 @@ function renderSales() {
       field(p + '.line', L.item.line), mediaField(p + '.media', L.item.media)));
   });
   wrap.append(h('button', { type: 'button', class: 'secondary', id: 'addstep', disabled: steps.length >= L.max, onclick: () => { steps.push({ media: [], stars: null, line: '', card: 'custom' }); refresh('sales'); edited(); } }, 'Add step'));
+
+  const K = blockOf('card').fields;
+  draft.card ??= {};
+  draft.card.button ??= K.button.default;
+  draft.card.vip_link ??= K.vip_link.default;
+  wrap.append(h('h3', {}, 'Card'), field('card.button', K.button), field('card.vip_link', K.vip_link));
 
   const B = blockOf('bundle').fields;
   wrap.append(subhead('Bundle', 'bundle'), mediaField('bundle.media', B.media), h('div', { class: 'grid' }, field('bundle.stars', B.stars), field('bundle.after_ignored', B.after_ignored)), field('bundle.caption', B.caption));

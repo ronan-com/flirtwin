@@ -4,6 +4,7 @@ import { createControl } from './control.js';
 import { createTelegram } from './telegram.js';
 import { createModel } from './model.js';
 import { createBot } from './bot.js';
+import { createBundleRunner } from './preview.js';
 
 // bot is null when there is no bot token: the dashboard still works.
 export function createRuntime({ cfg, db, media, store, log = () => {}, now, sleep, random }) {
@@ -15,7 +16,8 @@ export function createRuntime({ cfg, db, media, store, log = () => {}, now, slee
     ? createBot({
       db, store, media, accounts, control, model, log, ...clock, ...(random ? { random } : {}),
       tg: createTelegram({ token: cfg.botToken, baseUrl: cfg.telegramBaseUrl, log, ...(sleep ? { sleep } : {}) }),
-      buttonText: cfg.buttonText, protectContent: cfg.protectContent,
+      buttonText: cfg.buttonText, protectContent: cfg.protectContent, shopLink: cfg.shopLink, dataDir: cfg.dataDir,
+      makeBundle: createBundleRunner({ python: cfg.previewPython, ffmpeg: process.env.V4_FFMPEG }),
     })
     : null;
   return { accounts, control, model, bot };

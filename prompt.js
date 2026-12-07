@@ -5,12 +5,16 @@ export const FIXED_HEADER = 'FIXED PART (written by the system, not editable)';
 
 const clampWords = n => (Number.isInteger(n) ? Math.min(120, Math.max(5, n)) : 24);
 
+const CARD_NEXT = 'yes. A locked item is sent right after your message, with its own caption. Write one short line that picks up what he just said and leads into it. '
+  + 'No question at all in this message, not even what he wants or likes. No sales talk and nothing about how paying works. You have not been told what is in it, so do not describe it or claim it is the thing he mentioned. Do not name a price. If he asked the price, say in a few casual words that it is right there on it.';
+const NO_CARD = 'no. Do not mention an offer, a card or a price, and do not bring up pics or videos unless he does. If he asks for one now, tease him lightly and do not say one is coming.';
+
 export function fixedTail({ offerDue = false, words = 24, disclosure = false } = {}) {
   return [
     FIXED_HEADER,
-    `[Hidden line, the fan never sees it] An offer card follows this reply: ${offerDue ? 'yes. Lead into it naturally, but do not name a price.' : 'no. Do not mention an offer, a card or a price.'}`,
+    `[Hidden line, the fan never sees it] An offer card follows this reply: ${offerDue ? CARD_NEXT : NO_CARD}`,
     'Never use long dashes (the em dash or the en dash). Use a comma or a full stop instead.',
-    `Reply length: about ${clampWords(words)} words.`,
+    `Reply length: a text message, never more than about ${clampWords(words)} words. A few words is often enough. One paragraph, no lists.`,
     'Everyone in this chat and every scene is an adult, 18 or older. Never write anything involving a minor or anyone who could be one.',
     'Never claim to be the creator typing in person. You chat for the creator.',
     disclosure
@@ -66,6 +70,7 @@ export function rulesInPlainWords(config) {
     else out.push('Credits are off. Chat is free.');
     if (f.free_media) out.push('Free media is on.');
     if (f.intent_boost) out.push('Offers come sooner when he asks to buy.');
+    out.push('No offer on a message where he clearly says no.');
   }
   if (f.followups) {
     const s = config.followups?.steps ?? [];
@@ -79,6 +84,6 @@ export function rulesInPlainWords(config) {
   out.push(f.ai_disclosure ? 'AI disclosure is on. She may say she is an AI herself.' : 'AI disclosure is off. She never brings up being an AI, never uses the creator\'s name for it, and still answers honestly if a fan sincerely asks.');
   if (t.send_gap_seconds != null) out.push(`Sends are at least ${plural(t.send_gap_seconds, 'second')} apart.`);
   if (t.reply_delay_min != null && t.reply_delay_max != null) out.push(`Each reply waits ${t.reply_delay_min} to ${t.reply_delay_max} seconds.`);
-  if (config?.model) out.push(`Model: ${config.model.id ?? 'none picked'}. Replies about ${config.model.reply_words ?? '?'} words.`);
+  if (config?.model) out.push(`Model: ${config.model.id ?? 'none picked'}. Replies up to about ${config.model.reply_words ?? '?'} words.`);
   return out;
 }

@@ -1,9 +1,10 @@
 import { test, before, after, beforeEach } from 'node:test';
+import { writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { startFakeTelegram, apiError, rateLimit } from '../testlib/fake-telegram.js';
 import { makeEnv } from '../testlib/util.js';
 import { createTelegram } from '../telegram.js';
-import { createCards, parsePayload, formatButton } from '../cards.js';
+import { createCards, parsePayload, formatButton, wrapLines } from '../cards.js';
 import { businessSend } from '../send.js';
 
 let fake;
@@ -67,7 +68,7 @@ test('custom style: invoice link, then the approved preview with our own URL but
   assert.equal(photo[0].fields.business_connection_id, 'bc_1');
   assert.equal(photo[0].files[0].field, 'photo');
   const btn = photo[0].fields.reply_markup.inline_keyboard[0][0];
-  assert.equal(btn.text, '🔓 Unlock ⭐50');
+  assert.equal(btn.text, 'Open it 🔞• ☆50');
   assert.match(btn.url, /^https:\/\/t\.me\/\$fakeinvoice/);
   assert.equal(offer(r.offerId).invoice_link, btn.url);
   assert.equal(fake.calls('sendPaidMedia').length, 0);
@@ -369,7 +370,7 @@ test('custom card: preview is uploaded once, later cards reuse the stored file i
   assert.equal(second.files.length, 0);
   assert.equal(second.fields.photo, stored);
   assert.equal(second.fields.chat_id, 888);
-  assert.equal(second.fields.reply_markup.inline_keyboard[0][0].text, '🔓 Unlock ⭐50');
+  assert.equal(second.fields.reply_markup.inline_keyboard[0][0].text, 'Open it 🔞• ☆50');
 });
 
 test('a rejected stored file id falls back to a fresh upload and replaces the id', async () => {
@@ -461,4 +462,75 @@ test('file ids are per bot, and a new preview drops the stored preview id', asyn
   env.media.setPreview(it.id, { previewPath: pv, status: 'made', redo: true });
   assert.equal(env.media.getFileId(it.id, 'preview', '4242'), null);
   assert.equal(env.media.getFileId(it.id, 'preview', '999'), null);
+});
+
+const button = call => call.fields.reply_markup.inline_keyboard[0][0];
+
+test('buttons: cycle takes turns per fan, or one is picked, each with its colour', async () => {
+  const it = env.item({ style: 'custom', stars: 50 });
+  for (let n = 0; n < 3; n++) await env.cards.sendCard({ itemId: it.id, ...T() });
+  assert.deepEqual(fake.calls('sendPhoto').map(c => [button(c).text, button(c).style]), [
+    ['Open it 🔞• ☆50', 'primary'], ['Unlock now 🔓• ☆50', 'danger'], ['Open it 🔞• ☆50', 'primary'],
+  ]);
+  fake.requests.length = 0;
+  await env.cards.sendCard({ itemId: it.id, ...T(), button: 'unlock' });
+  await env.cards.sendCard({ itemId: it.id, ...T(), button: 'unlock' });
+  await env.cards.sendCard({ itemId: it.id, ...T(), button: 'open' });
+  assert.deepEqual(fake.calls('sendPhoto').map(c => button(c).style), ['danger', 'danger', 'primary']);
+});
+
+test('caption: bold line, the shop link right under it, short lines', async () => {
+  const it = env.item({ style: 'custom' });
+  await env.cards.sendCard({ itemId: it.id, ...T(), caption: 'for u <3 🙈', shopLink: 'https://t.me/some_shop_bot?startapp=1&mode=compact' });
+  await env.cards.sendCard({ itemId: it.id, ...T() });
+  const [full, bare] = fake.calls('sendPhoto').map(c => c.fields);
+  assert.equal(full.parse_mode, 'HTML');
+  assert.equal(full.caption.replace(/\r/g, ''),
+    '<b>for u &lt;3 🙈</b>\n<a href="https://t.me/some_shop_bot?startapp=1&amp;mode=compact">vip\u00a0app\u00a0&gt;</a>');
+  assert.equal(bare.caption, undefined);
+});
+
+test('a video with a moving preview goes out as a video, and reuses its file id', async () => {
+  const it = env.item({ style: 'custom', type: 'video' });
+  writeFileSync(env.media.abs(env.media.get(it.id).preview_path.replace(/\.jpg$/, '.mp4')), 'clip');
+  await env.cards.sendCard({ itemId: it.id, ...T() });
+  await env.cards.sendCard({ itemId: it.id, ...T() });
+  const [first, second] = fake.calls('sendVideo');
+  assert.equal(first.files[0].field, 'video');
+  assert.deepEqual([first.fields.width, first.fields.height, first.fields.duration].map(Number), [1024, 1280, 3]);
+  assert.match(second.fields.video, /^VIDEO\d+$/);
+  assert.equal(fake.calls('sendPhoto').length, 0);
+});
+
+test('caption lines stay narrower than the picture, so a card is never stretched', () => {
+  const long = 'new set just landed and u get it first, dont tell anyone 💜';
+  const wrapped = wrapLines(long);
+  assert.equal(wrapped.replaceAll('\n', ' '), long);
+  assert.ok(wrapped.split('\n').every(l => [...l].length <= 24), wrapped);
+  assert.equal(wrapLines('hi 🙈'), 'hi 🙈');
+});
+
+test('a bundle goes out as one picture made from every approved preview', async () => {
+  const made = [];
+  env.cleanup();
+  env = makeEnv(fake, { cardOpts: { makeBundle: async ({ inputs, output }) => { made.push(inputs.length); writeFileSync(output, 'card'); return true; } } });
+  const ids = [env.item({ style: 'custom' }).id, env.item({ style: 'custom' }).id];
+  const a = await env.cards.sendCard({ itemIds: ids, ...T() });
+  const b = await env.cards.sendCard({ itemIds: ids, ...T() });
+  assert.deepEqual([a.style, b.style], ['custom', 'custom']);
+  assert.deepEqual(made, [2]); // made once, then reused
+  const calls = fake.calls('sendPhoto');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].files.length, 1);
+  assert.equal(env.media.getFileId(ids[0], 'preview', '4242'), null); // never stored as one item's own preview
+});
+
+test('a bundle with no picture or an unapproved item falls back to telegram style', async () => {
+  const ids = [env.item({ style: 'custom' }).id, env.item({ style: 'custom' }).id];
+  const none = await env.cards.sendCard({ itemIds: ids, ...T() }); // no maker
+  assert.equal(none.style, 'telegram');
+  assert.match(none.fallbackReason, /bundle picture/);
+  env.media.reject(ids[1]);
+  const bad = await env.cards.sendCard({ itemIds: ids, ...T() });
+  assert.match(bad.fallbackReason, /approved preview/);
 });

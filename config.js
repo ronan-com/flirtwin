@@ -54,7 +54,8 @@ export function loadConfig(env = process.env) {
     modelBaseUrl: env.V4_MODEL_BASE_URL || 'https://openrouter.ai/api/v1',
     modelApiKey: env.V4_MODEL_API_KEY || '',
     forceStop: bool(env.V4_STOP, false),
-    buttonText: env.V4_BUTTON_TEXT || '🔓 Unlock ⭐{stars}',
+    buttonText: env.V4_BUTTON_TEXT || '', // empty = the two built in buttons, picked in the settings
+    shopLink: /^https:\/\/t\.me\/[A-Za-z0-9_]{5,32}$/.test(env.V4_SHOP_LINK || '') ? env.V4_SHOP_LINK : '', // bot that opens the shop
     protectContent: bool(env.V4_PROTECT_CONTENT, true),
   };
 }

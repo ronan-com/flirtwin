@@ -57,15 +57,16 @@ Chosen after the tests above. It replaces the earlier "pick the styles" step.
 **Text**
 
 - Caption: one bold line in the creator's own texting voice. No info line such as piece counts.
-- Directly under it, no blank line: a text link `vip page >` that opens the whole catalogue.
+- Directly under it, no blank line: a text link `vip app >` that opens the whole catalogue (`V4_SHOP_LINK`, only for creators with a catalogue). A creator's own `card.vip_link` setting, such as a profile in a mini app, wins over it. The button always asks to pay straight away.
 
 **Button** (one, full width)
 
-- Blue (`primary`): `Open me 🔞• ☆{stars}`
+- Blue (`primary`): `Open it 🔞• ☆{stars}`
 - Red (`danger`): `Unlock now 🔓• ☆{stars}`
+- Settings, Card, button: `cycle` (default, takes turns per fan), `open` or `unlock`. In the dashboard and in the config API as `card.button`.
 
 **Not used:** rich messages, albums, arrow slideshows, a second button.
 
-**Status:** this is the spec. The card code does not produce it yet.
+**Status:** built for single photo and video cards: previews are made on upload (dashboard or API), videos get a 3 second moving preview, and the card carries the caption and button above. A bundle of 2 to 10 is one collage made from the approved previews (moving when it holds a video); every item must be approved.
 
-**Open:** on iPhone, cards with identical 1024x1280 media still showed in different sizes. Cause not confirmed.
+**Size:** from the Telegram iOS source: the card is as wide as the picture unless a caption line is wider, which stretches it (videos further than photos). Caption lines are wrapped at 24 characters. On the largest iPhones a 4:5 video can still draw about 4% narrower than a photo. Android not checked.

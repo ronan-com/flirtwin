@@ -12,7 +12,8 @@ test('defaults: loopback bind, data under the v4 folder, one data directory', ()
   assert.equal(c.dataDir, path.join(ROOT, 'data'));
   assert.equal(c.dbFile, path.join(c.dataDir, 'v4.sqlite'));
   assert.equal(c.telegramBaseUrl, 'https://api.telegram.org');
-  assert.equal(c.buttonText, '🔓 Unlock ⭐{stars}');
+  assert.equal(c.buttonText, '');
+  assert.equal(c.shopLink, '');
   assert.equal(c.protectContent, true);
 });
 

@@ -88,6 +88,13 @@ export function createMedia(db, { dataDir, now = () => Date.now() }) {
       return path.join(dir, `${path.basename(it.clean_path, path.extname(it.clean_path))}-preview-${n ?? it.redo_count}.jpg`);
     },
 
+    // The moving preview of a video, next to its still picture. null when there is none.
+    clipPath(it) {
+      if (it.type !== 'video' || !it.preview_path) return null;
+      const file = abs(it.preview_path.replace(/\.jpg$/, '.mp4'));
+      return existsSync(file) ? file : null;
+    },
+
     list(creator) {
       return creator
         ? db.prepare('SELECT * FROM items WHERE creator=? ORDER BY id').all(normalizeCreator(creator))
@@ -146,7 +153,7 @@ export function createMedia(db, { dataDir, now = () => Date.now() }) {
 
     removeFiles(id) {
       const it = need(id);
-      for (const p of [it.clean_path, it.preview_path]) if (p) rmSync(abs(p), { force: true });
+      for (const p of [it.clean_path, it.preview_path, it.preview_path?.replace(/\.jpg$/, '.mp4')]) if (p) rmSync(abs(p), { force: true });
     },
   };
 }

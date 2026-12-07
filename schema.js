@@ -29,6 +29,7 @@ export const looksLikeSecret = text => SECRET_RES.some(re => re.test(text));
 const PRICE_RE = /\b\d[\d,.]*\s*stars?\b/i;
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+|\bt\.me\/\S+/i;
 const DASH_RE = /[–—]/;
+const TG_LINK_RE = /^https:\/\/t\.me\/[A-Za-z0-9_]{5,32}(\/[A-Za-z0-9_]{1,64})?(\?[A-Za-z0-9_=&-]{1,128})?$/;
 
 // ---- labels for a path such as ladder.steps.2.stars ----
 export function pathLabel(p) {
@@ -47,6 +48,7 @@ export function pathLabel(p) {
 }
 
 function defaultFor(fd) {
+  if (fd.default !== undefined) return fd.default;
   if (fd.type === 'bool') return false;
   if (fd.type === 'text' || fd.type === 'lines') return '';
   if (fd.type === 'ids' || fd.type === 'int_list' || fd.type === 'list') return [];
@@ -70,6 +72,7 @@ function checkField(fd, val, p, req, cx, lab = fd.label) {
       val = val.replace(/\r\n?/g, '\n');
       if (val.length > fd.max) cx.err(p, `${lab}: too long (${val.length} of ${fd.max} characters).`);
       else if (req && val.trim().length < Math.max(fd.min, 0) ) cx.err(p, fd.min <= 1 ? `${lab}: can not be empty.` : `${lab}: needs at least ${fd.min} characters (now ${val.trim().length}).`);
+      if (fd.tg_link) { if (val && !TG_LINK_RE.test(val)) cx.err(p, `${lab}: must be a https://t.me/ link.`); return val; }
       if (looksLikeSecret(val)) cx.err(p, `${lab}: looks like a bot token or API key. Remove it.`);
       if (fd.fan_text && DASH_RE.test(val)) cx.err(p, `${lab}: fans see this text, so no long dashes. Use a comma or a full stop.`);
       return val;
@@ -174,10 +177,13 @@ export function validate(doc, opts = {}) {
   for (const [bk, bd] of BLOCKS) {
     const src = doc[bk];
     clean[bk] = {};
+    // A block or field that has a default may be left out, so settings saved before it existed stay good.
+    if (src === undefined && Object.values(bd.fields).every(fd => fd.default !== undefined)) { for (const [fk, fd] of Object.entries(bd.fields)) clean[bk][fk] = fd.default; continue; }
     if (!isObj(src)) { cx.err(bk, `${bd.label}: missing.`); for (const [fk, fd] of Object.entries(bd.fields)) clean[bk][fk] = defaultFor(fd); continue; }
     unknownKeys(src, bd.fields, bk, cx, bd.label);
     const required = bd.switch ? clean.features[bd.switch] === true : bot;
     for (const [fk, fd] of Object.entries(bd.fields)) {
+      if (!(fk in src) && fd.default !== undefined) { clean[bk][fk] = fd.default; continue; }
       if (!(fk in src)) cx.err(`${bk}.${fk}`, `${bd.label}: ${fd.label} is missing.`);
       clean[bk][fk] = checkField(fd, src[fk], `${bk}.${fk}`, required && fd.type !== 'ids', cx, `${bd.label}: ${fd.label}`);
     }

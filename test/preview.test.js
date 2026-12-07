@@ -56,7 +56,7 @@ test('real CLI end to end on a generated picture (real detector): output written
     assert.equal(r.raw.cover, 1);
     assert.match(r.note, /check/i);
   }
-  assert.ok(r.raw.width <= 720);
+  assert.deepEqual([r.raw.width, r.raw.height], [1024, 1280]); // every preview is the same 4:5 shape
   t.cleanup();
 });
 
@@ -68,6 +68,7 @@ test('video: one frame goes through the photo pipeline; missing ffmpeg is report
   assert.ok(['made', 'needs_check'].includes(r.status), JSON.stringify(r));
   assert.equal(r.raw.source, 'video_frame');
   assert.ok(existsSync(output));
+  assert.ok(existsSync(output.replace(/\.jpg$/, '.mp4')), 'a video also gets a moving preview');
 
   const out2 = path.join(t.dir, 'out2.jpg');
   const miss = await createPreviewRunner({ python: PY, ffmpeg: path.join(t.dir, 'no-such-ffmpeg') })({ input, output: out2, type: 'video' });

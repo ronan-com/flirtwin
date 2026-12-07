@@ -110,6 +110,14 @@
         "text": { "type": "text", "label": "Text", "min": 1, "max": 300, "fan_text": true }
       }
     },
+    "card": {
+      "label": "Card",
+      "switch": null,
+      "fields": {
+        "button": { "type": "enum", "label": "Button on custom cards", "values": ["cycle", "open", "unlock"], "default": "cycle", "value_labels": { "cycle": "Cycle: take turns", "open": "Open it, blue", "unlock": "Unlock now, red" }, "description": "Cycle changes the button with every card sent to a fan." },
+        "vip_link": { "type": "text", "label": "vip app link", "min": 0, "max": 200, "default": "", "tg_link": true, "description": "Where vip app goes, for example the creator profile in a mini app. Empty uses the built in shop." }
+      }
+    },
     "model": {
       "label": "Model",
       "switch": null,

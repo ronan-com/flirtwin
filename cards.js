@@ -4,6 +4,8 @@
 //   tip:      invoice link, payload v4t:<invoice_id>      pack of messages: payload v4p:<invoice_id>
 // Money state (ledger) is written in one transaction and never depends on a send succeeding.
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { tx } from './db.js';
 import { businessSend, SendBlocked } from './send.js';
 import { TelegramError } from './telegram.js';
@@ -27,6 +29,40 @@ export function parsePayload(p) {
 export function formatButton(template, stars) {
   return String(template).replaceAll('{stars}', String(stars));
 }
+// The two buttons a custom card can carry.
+export const BUTTONS = {
+  open: { text: 'Open it 🔞• ☆{stars}', style: 'primary' },
+  unlock: { text: 'Unlock now 🔓• ☆{stars}', style: 'danger' },
+};
+// No break spaces, so the ">" can never drop to a line of its own.
+const SHOP_WORDS = 'vip\u00a0app\u00a0>';
+
+// Telegram on iPhone widens a card when a caption line is wider than the picture (and widens videos
+// further than photos). Short lines keep every card at the picture's own size.
+const LINE_MAX = 24; // an emoji counts as two
+const widthOf = t => [...t].reduce((n, c) => n + (c.codePointAt(0) > 0x2000 ? 2 : 1), 0);
+export function wrapLines(text, max = LINE_MAX) {
+  return String(text).split('\n').map(line => {
+    const out = [];
+    for (const word of line.split(' ')) {
+      const last = out.length - 1;
+      if (last >= 0 && widthOf(`${out[last]} ${word}`) <= max) out[last] += ` ${word}`;
+      else out.push(word);
+    }
+    return out.join('\n');
+  }).join('\n');
+}
+
+// Bold line, then the catalogue link right under it. HTML, not entity offsets: an upload turns line
+// breaks into two characters, which would shift an offset.
+const html = t => t.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+export function cardCaption(line, shopLink) {
+  const parts = [];
+  if (line) parts.push(`<b>${html(wrapLines(line))}</b>`);
+  if (shopLink) parts.push(`<a href="${html(shopLink)}">${html(SHOP_WORDS)}</a>`);
+  return parts.length ? { caption: parts.join('\n'), parse_mode: 'HTML' } : {};
+}
+
 const backoff = attempts => Math.min(300000, 1000 * 2 ** Math.max(0, attempts - 1));
 
 function extractFileId(kind, result) {
@@ -40,11 +76,12 @@ const fileIdRejected = e => e instanceof TelegramError && e.kind === 'api' && e.
 export function createCards({
   db, media, tg, now = () => Date.now(),
   sleep = ms => new Promise(r => setTimeout(r, ms)), log = () => {},
-  buttonText = '🔓 Unlock ⭐{stars}', protectContent = true, deliverInline = true,
+  buttonText = '', protectContent = true, deliverInline = true,
   maxAttempts = 12,
   connectionFor = row => row.connection_id, // the live connection id for a stored offer, or null
   canSell = () => true, // may this stored offer or invoice still be paid
   onPurchase = () => {},
+  makeBundle = null, // ({ inputs, output }) => made: one picture or clip for a bundle card
 }) {
   if (DASH.test(buttonText)) throw new Error('Button text must not contain dashes');
   const inflight = new Set();
@@ -135,22 +172,51 @@ export function createCards({
     return link;
   }
 
-  async function sendCustom(o, item, link, caption, opts) {
-    const file = media.abs(item.preview_path);
-    return sendMedia('photo', item, 'preview', ref => ({
+  // 'open' or 'unlock' as chosen; 'cycle' takes turns with every custom card this fan got.
+  function pickButton(choice, accountUserId, fanId) {
+    if (BUTTONS[choice]) return BUTTONS[choice];
+    const { n } = db.prepare(`SELECT COUNT(*) AS n FROM offers WHERE fan_id=? AND account_user_id IS ?
+      AND style='custom' AND kind<>'shop' AND status NOT IN ('send_failed','replaced')`).get(fanId, accountUserId);
+    return n % 2 ? BUTTONS.unlock : BUTTONS.open;
+  }
+
+  // One picture for a whole bundle, moving when it holds a video. Made once, then reused. null = could not.
+  async function bundleCover(items) {
+    if (!makeBundle) return null;
+    const inputs = items.map(it => media.clipPath(it) ?? media.abs(it.preview_path));
+    const kind = inputs.some(p => p.endsWith('.mp4')) ? 'video' : 'photo';
+    const name = createHash('sha1').update(inputs.map(p => path.basename(p)).join('|')).digest('hex').slice(0, 16);
+    const file = path.join(path.dirname(media.abs(items[0].preview_path)), `bundle-${name}.${kind === 'video' ? 'mp4' : 'jpg'}`);
+    if (!existsSync(file) && !(await makeBundle({ inputs, output: file }))) return null;
+    return { kind, file };
+  }
+
+  async function sendCustom(o, item, link, caption, { button, shopLink, cover, ...opts }) {
+    const clip = cover ? null : media.clipPath(item);
+    const kind = cover?.kind ?? (clip ? 'video' : 'photo');
+    // A button text set by the owner (V4_BUTTON_TEXT) wins over the two built in buttons.
+    const key = buttonText
+      ? { text: formatButton(buttonText, o.stars), url: link }
+      : { text: formatButton(button.text, o.stars), style: button.style, url: link };
+    const build = ref => ({
       fields: {
         chat_id: o.chat_id, business_connection_id: o.connection_id,
-        ...(ref ? { photo: ref } : {}), ...(caption ? { caption } : {}),
-        reply_markup: { inline_keyboard: [[{ text: formatButton(buttonText, o.stars), url: link }]] },
+        ...(ref ? { [kind]: ref } : {}), ...cardCaption(caption, shopLink),
+        ...(kind === 'video' ? { width: 1024, height: 1280, duration: 3, supports_streaming: true } : {}),
+        reply_markup: { inline_keyboard: [[key]] },
       },
-      files: ref ? [] : [{ field: 'photo', path: file }],
-    }), opts);
+      files: ref ? [] : [{ field: kind, path: cover?.file ?? clip ?? media.abs(item.preview_path) }],
+    });
+    // A bundle picture belongs to no single item, so no stored file id for it.
+    if (cover) { const { fields, files } = build(null); return businessSend(tg, kind, fields, files, opts); }
+    return sendMedia(kind, item, 'preview', build, opts);
   }
 
   // The one entry point for locked media. Records the offer BEFORE anything is sent.
   async function sendCard({
     itemId, itemIds, chatId, connectionId, fanId = chatId, caption, stars, cardStyle,
     kind = 'manual', step = null, why = null, configVersion = null, accountUserId = null, guard,
+    button = 'cycle', shopLink = null,
   }) {
     if (typeof connectionId !== 'string' || !connectionId) throw new Error('business_connection_id is required');
     const ids = itemIds ?? [itemId];
@@ -166,11 +232,20 @@ export function createCards({
     const item = items[0];
     let style = requested;
     let fallback = null;
-    if (style === 'custom' && !(item.preview_status === 'approved' && item.preview_path && existsSync(media.abs(item.preview_path)))) {
-      fallback = `custom card needs an approved preview (item ${item.id} is "${item.preview_status}"), sent as telegram style`;
-      log(`fallback: ${fallback}`);
-      style = 'telegram';
+    let cover = null;
+    if (style === 'custom') {
+      const bad = items.find(it => !(it.preview_status === 'approved' && it.preview_path && existsSync(media.abs(it.preview_path))));
+      if (bad) fallback = `custom card needs an approved preview (item ${bad.id} is "${bad.preview_status}"), sent as telegram style`;
+      else if (items.length > 1) {
+        cover = await bundleCover(items);
+        if (!cover) fallback = 'the bundle picture could not be made, sent as telegram style';
+      }
+      if (fallback) {
+        log(`fallback: ${fallback}`);
+        style = 'telegram';
+      }
     }
+    const look = pickButton(button, accountUserId, fanId); // before this offer is counted
     const t = now();
     const id = tx(db, () => {
       const offerId = Number(db.prepare(
@@ -193,7 +268,7 @@ export function createCards({
         const link = await createLink(o, items);
         setOffer(id, { invoice_link: link });
         stage = 'send';
-        result = await sendCustom(o, item, link, caption, { guard });
+        result = await sendCustom(o, item, link, caption, { guard, button: look, shopLink, cover });
       }
       setOffer(id, { ...(PAID.includes(offer(id).status) ? {} : { status: 'sent' }), message_id: result?.message_id ?? null, sent_at: now() });
       return { ok: true, offerId: id, style, status: 'sent', fallbackReason: fallback, messageId: result?.message_id ?? null };

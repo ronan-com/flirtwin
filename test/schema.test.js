@@ -243,3 +243,22 @@ test('rulesInPlainWords gives short sentences', () => {
   assert.ok(!off.some(x => /First offer/.test(x)));
   assert.ok(rulesInPlainWords(complete(c => { c.features.credits = true; })).includes('Credits: 30 free messages, then 30 messages for 299 Stars.'));
 });
+
+test('card button: settings saved before it existed stay good and cycle', () => {
+  const old = emptyConfig();
+  delete old.card;
+  const r = validate(old);
+  assert.equal(r.errors.filter(e => e.path.startsWith('card')).length, 0);
+  assert.equal(r.clean.card.button, 'cycle');
+  assert.equal(validate({ ...emptyConfig(), card: { button: 'unlock' } }).clean.card.button, 'unlock');
+  assert.equal(validate({ ...emptyConfig(), card: { button: 'pink' } }).errors.some(e => e.path === 'card.button'), true);
+});
+
+test('vip app link: empty by default, only a t.me link', () => {
+  assert.equal(validate(emptyConfig()).clean.card.vip_link, '');
+  const set = v => validate({ ...emptyConfig(), card: { button: 'cycle', vip_link: v } });
+  const ok = set('https://t.me/some_app_bot/profile?startapp=creator_1');
+  assert.equal(ok.errors.filter(e => e.path === 'card.vip_link').length, 0);
+  assert.equal(ok.clean.card.vip_link, 'https://t.me/some_app_bot/profile?startapp=creator_1');
+  assert.equal(set('https://example.com/x').errors.some(e => e.path === 'card.vip_link'), true);
+});
