@@ -14,6 +14,7 @@ import { createConfigApi } from './config-api.js';
 import { createSales } from './sales.js';
 import { createRuntime } from './runtime.js';
 import { createBotApi } from './bot-api.js';
+import { createIntake } from './intake.js';
 import { createShopServer } from './shop-server.js';
 
 export const LIMITS = { photo: 10 * 1024 * 1024, video: 50 * 1024 * 1024 }; // Telegram bot upload limits
@@ -49,7 +50,7 @@ function magicOk(file, type) {
 }
 
 export function createUploadServer({ media, runPreview, token, host = '127.0.0.1', port = 3100, allowedHosts = [], tmpDir, publicDir = path.join(ROOT, 'public'), log = () => {},
-  store, apiReadKey = '', apiWriteKey = '', readOnly = false, settingsInfo = {}, runtime }) {
+  store, apiReadKey = '', apiWriteKey = '', readOnly = false, settingsInfo = {}, runtime, intake = {} }) {
   if (typeof token !== 'string' || token.length < 8) throw new Error('V4_UPLOAD_TOKEN must be set (at least 8 characters)');
   for (const [name, k] of [['V4_API_READ_KEY', apiReadKey], ['V4_API_WRITE_KEY', apiWriteKey]]) {
     if (k && (k.length < 16 || k === token)) throw new Error(`${name} must be at least 16 characters and different from V4_UPLOAD_TOKEN`);
@@ -63,6 +64,7 @@ export function createUploadServer({ media, runPreview, token, host = '127.0.0.1
     api_write_key_set: Boolean(apiWriteKey), bot_token_set: Boolean(settingsInfo.botTokenSet), host: settingsInfo.host ?? null, port: settingsInfo.port ?? null,
   });
   const configApi = store ? createConfigApi({ store, media, sales: createSales(store.db), settings, readOnly }) : null;
+  const intakeApi = store ? createIntake({ ...intake, dir: path.join(dataDir, 'intake'), store, readOnly }) : null;
   const tokenBuf = Buffer.from(token);
   const okHosts = new Set(['127.0.0.1', 'localhost', '[::1]', ...allowedHosts]);
   const hostOk = h => okHosts.has(String(h ?? '').toLowerCase().replace(/:\d+$/, ''));
@@ -175,6 +177,7 @@ export function createUploadServer({ media, runPreview, token, host = '127.0.0.1
   async function api(req, res, url) {
     const auth = authed(req);
     if (!auth) throw new HttpError(401, 'Token missing or wrong');
+    if (intakeApi && await intakeApi(req, res, url, auth)) return;
     if (configApi && await configApi(req, res, url, auth)) return;
     if (botApi && await botApi(req, res, url, auth)) return;
     const p = url.pathname;
@@ -276,7 +279,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const app = createUploadServer({
     media, runPreview, store, runtime, token: cfg.uploadToken, apiReadKey: cfg.apiReadKey, apiWriteKey: cfg.apiWriteKey, readOnly: cfg.readOnly,
     settingsInfo: { botTokenSet: Boolean(cfg.botToken), host: cfg.host, port: cfg.port }, host: cfg.host, port: cfg.port, allowedHosts: cfg.allowedHosts,
-    tmpDir: path.join(cfg.dataDir, 'tmp'), log: console.error,
+    tmpDir: path.join(cfg.dataDir, 'tmp'), log: console.error, intake: { url: cfg.intakeUrl },
   });
   const addr = await app.listen();
   if (!['127.0.0.1', '::1', 'localhost'].includes(cfg.host)) console.log(`WARNING: bound to ${cfg.host}. Only publish this port to a trusted network.`);

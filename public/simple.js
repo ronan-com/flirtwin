@@ -87,9 +87,11 @@ async function setBot(value, askFirst) {
 }
 
 // ---------- picking items ----------
+// keeps unsaved edits while visiting another page
+function stash() { sessionStorage.setItem(STASH, JSON.stringify({ version: saved.version, state })); skipLeave(); }
 const keepLink = () => h('a', {
   href: '/upload.html?creator=' + encodeURIComponent(SLUG) + '&return=' + encodeURIComponent('/creator.html?c=' + SLUG), 'data-keep': '1', id: 'uploadnew',
-  onclick: () => { sessionStorage.setItem(STASH, JSON.stringify({ version: saved.version, state })); skipLeave(); },
+  onclick: stash,
 }, 'Upload new');
 function pickItems({ title, max, selected, exclude, done }) {
   let sel = [...selected];
@@ -166,7 +168,8 @@ function voiceCard() {
   upd();
   return h('section', { class: 'card' }, h('h2', {}, 'Her voice'),
     h('label', { for: 'persona' }, 'Who she is and how she talks ', count),
-    h('textarea', { id: 'persona', rows: 8, value: state.persona, oninput: ev => { state.persona = ev.target.value; upd(); edited(); } }), msgBox('persona'));
+    h('textarea', { id: 'persona', rows: 8, value: state.persona, oninput: ev => { state.persona = ev.target.value; upd(); edited(); } }), msgBox('persona'),
+    h('p', {}, h('a', { href: '/intake.html?c=' + encodeURIComponent(SLUG), 'data-keep': '1', id: 'intakelink', onclick: stash }, 'Fill from her details')));
 }
 
 async function reload() {
@@ -226,7 +229,12 @@ boot(async root => {
     sessionStorage.removeItem(STASH);
     if (st && st.version === saved.version) state = st.state;
   } catch (e) { /* ignore a bad stash */ }
+  const report = sessionStorage.getItem('fw_voice_' + SLUG); // back from the details page
+  sessionStorage.removeItem('fw_voice_' + SLUG);
+  const added = report ? voiceFromReport(report, 6000 - state.persona.length - 2) : '';
+  if (added) state.persona = [state.persona.trim(), added].filter(Boolean).join('\n\n');
   renderAll(root);
+  if (report) toast(added ? 'Added to her voice. Check it, then Save.' : 'No room left in her voice.', { kind: added ? '' : 'err', ms: 8000 });
   skipLeave = guardLeave(dirty);
   runCheck();
 });

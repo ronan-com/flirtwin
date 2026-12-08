@@ -55,12 +55,16 @@ const DENIES_AI = new RegExp([
 const LINK = /\b(?:https?:\/\/|www\.)\S+|\bt\.me\/\S+/i;
 const PRICE = /\b\d[\d,.]*\s*(?:stars?\b|⭐)|[$£€]\s?\d/i;
 
+// Model special tokens and markup. "<3" is fine.
+const JUNK = /<[\uFF5C|]|\u2581|<\/?[a-z!?][^>]*>|<\?xml|```/i;
+
 // Returns { text } or { problem }.
 export function cleanReply(raw, { words = 24 } = {}) {
   let text = String(raw ?? '').replace(/<think>[\s\S]*?(<\/think>|$)/gi, '').trim();
   text = text.replace(/^"([\s\S]*)"$/, '$1').trim();
   text = text.replace(/\s*[–—]\s*/g, ', ').replace(/^, |, $/g, '').replace(/\n\s*\n+/g, '\n').trim();
   if (!text) return { problem: 'empty' };
+  if (JUNK.test(text)) return { problem: 'has code or model tokens' };
   if (text.includes(FIXED_HEADER) || text.includes('[Hidden line')) return { problem: 'repeats the instructions' };
   if (LINK.test(text)) return { problem: 'has a link' };
   if (PRICE.test(text)) return { problem: 'states a price' };

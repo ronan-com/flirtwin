@@ -581,7 +581,7 @@ export function createCards({
           ...(item.type === 'video' ? { supports_streaming: true } : {}),
         },
         files: ref ? [] : [{ field: item.type, path: file }],
-      }));
+      }), { urgent: true });
       if (part.pos !== null) db.prepare('UPDATE offer_items SET delivered_at=? WHERE offer_id=? AND pos=?').run(now(), o.id, part.pos);
     }
   }

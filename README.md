@@ -91,6 +91,7 @@ All routes are under `/api/`. Send the dashboard token as `x-v4-token`, or a key
 | `V4_FFMPEG` | `ffmpeg` | ffmpeg binary for video previews |
 | `V4_BUTTON_TEXT` | empty | replaces the two built in custom card buttons (chosen in the settings) |
 | `V4_SHOP_LINK` | empty | bot link that opens the shop, shown as `vip app >` on custom cards |
+| `V4_INTAKE_URL` | empty | n8n form that fills a creator's personality form (Fill from her details). Empty = off |
 | `V4_PROTECT_CONTENT` | `true` | `protect_content` on delivered clean files |
 
 A `.env` file in this folder is read too (see `.env.example`). Real environment values win. The `V4_` prefix is the name prefix of every setting.

@@ -29,13 +29,15 @@ export function createPacer({ db, now = () => Date.now(), sleep = ms => new Prom
   };
   return {
     check: blocked,
-    async run(cid, fn, guard) {
+    // urgent: no waiting (he has paid). The gate still applies and later sends keep their gap.
+    async run(cid, fn, guard, urgent = false) {
       blocked(cid, guard);
       const key = `slot:${keyOf(cid)}`;
       const t = now();
       const gap = Math.max(MIN_GAP_MS, gapMs(cid) || 0);
-      const slot = Math.max(t, kvGet(db, key, 0));
-      kvSet(db, key, slot + gap);
+      const next = kvGet(db, key, 0);
+      const slot = urgent ? t : Math.max(t, next);
+      kvSet(db, key, Math.max(next, slot + gap));
       if (slot > t) await sleep(slot - t);
       blocked(cid, guard); // things may have changed while waiting
       return fn();
@@ -44,12 +46,12 @@ export function createPacer({ db, now = () => Date.now(), sleep = ms => new Prom
 }
 
 // opts.guard(): a reason string to drop this send after the wait, or null.
-export function businessSend(tg, kind, fields, files = [], { guard } = {}) {
+export function businessSend(tg, kind, fields, files = [], { guard, urgent } = {}) {
   const method = KINDS[kind];
   if (!method) throw new Error(`Unknown send kind: ${kind}`);
   const cid = need(fields);
   const go = () => tg.call(method, fields, files, { sender: SENDER_KEY });
-  return tg.pacer ? tg.pacer.run(cid, go, guard) : go();
+  return tg.pacer ? tg.pacer.run(cid, go, guard, urgent) : go();
 }
 
 // Change the text and buttons of a message the bot sent in a Business chat. No new message, so no gap.
@@ -58,4 +60,24 @@ export function businessEdit(tg, fields) {
   if (!Number.isInteger(fields.message_id)) throw new Error('message_id is required');
   tg.pacer?.check(cid);
   return tg.call('editMessageText', fields, [], { sender: SENDER_KEY });
+}
+
+// Read receipt and "typing…". Not messages, so no gap, but the gate (emergency stop, account) still applies.
+// Best effort: a failure here never holds up a reply.
+export async function showSeen(tg, { business_connection_id, chat_id }, messageId) {
+  try {
+    tg.pacer?.check(business_connection_id);
+    if (messageId) await tg.call('readBusinessMessage', { business_connection_id, chat_id, message_id: messageId });
+  } catch { /* best effort */ }
+}
+export function showTyping(tg, { business_connection_id, chat_id }, everyMs = 4500) {
+  const once = async () => {
+    try {
+      tg.pacer?.check(business_connection_id);
+      await tg.call('sendChatAction', { business_connection_id, chat_id, action: 'typing' }, [], { sender: SENDER_KEY });
+    } catch { /* best effort */ }
+  };
+  once();
+  const timer = setInterval(once, everyMs);
+  return () => clearInterval(timer);
 }

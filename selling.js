@@ -1,7 +1,7 @@
 // Code decides when to offer, what to offer and the price. The model only writes chat text.
 // Pure functions: everything comes in as arguments, nothing is read or written here.
 
-const BUY_RE = /\b(buy|buying|purchase|unlock|how much|price|pay you|i(?:'| wi)?ll pay|send (?:me )?(?:a |the |some |more )?(?:pic|pics|photo|photos|picture|pictures|video|videos|vid|vids|more)|show me|(?:wanna|want to) see|can i see|let me see)\b/i;
+const BUY_RE = /\b(buy|buying|purchase|unlock|how much|price|pay you|i(?:'| wi)?ll pay|send (?:me )?(?:a |the |some |more )?(?:pic|pics|photo|photos|picture|pictures|video|videos|vid|vids|more)|send (?:me )?(?:a |the |some |more |your )?(?:nude|nudes|tits|boobs|ass|pussy)|nudes?\b|show me|(?:wanna|want to) see|can i see|let me see)\b/i;
 export const wantsToBuy = text => BUY_RE.test(String(text ?? ''));
 
 // A clear no. No card goes out on that turn, even when one is due or he used a buying word.
@@ -32,9 +32,9 @@ export function decideOffer({ config, fan, offers, now, text = '' }) {
   if (today >= t.max_per_day) return none(`daily cap reached (${today} of ${t.max_per_day} in 24 hours)`);
   // A failed try counts for the cooldown too, so a broken card is not retried on every message.
   const last = mine.filter(o => o.status !== 'replaced').at(-1);
-  if (last && now - last.created_at < t.min_minutes_between * 60000) return none(`cooldown: under ${plural(t.min_minutes_between, 'minute')} since the last offer`);
-
   const boost = f.intent_boost && wantsToBuy(text);
+  if (!boost && last && now - last.created_at < t.min_minutes_between * 60000) return none(`cooldown: under ${plural(t.min_minutes_between, 'minute')} since the last offer`);
+
   let reason;
   if (boost) reason = 'he asked to buy';
   else if (!live.length) {

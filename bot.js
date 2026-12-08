@@ -5,11 +5,11 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { tx, kvGet, kvSet } from './db.js';
 import { createCards } from './cards.js';
-import { createPacer, businessSend, businessEdit, MIN_GAP_MS } from './send.js';
+import { createPacer, businessSend, businessEdit, showSeen, showTyping, MIN_GAP_MS } from './send.js';
 import { validate } from './schema.js';
 import { assemblePrompt } from './prompt.js';
 import { cleanReply, toMessages, ModelError } from './model.js';
-import { decideOffer, followupDue } from './selling.js';
+import { decideOffer, followupDue, wantsToBuy } from './selling.js';
 
 export const ALLOWED_UPDATES = ['message', 'business_connection', 'business_message', 'edited_business_message',
   'deleted_business_messages', 'pre_checkout_query', 'purchased_paid_media', 'callback_query'];
@@ -370,11 +370,17 @@ export function createBot({
       }
     }
 
+    const chat = { business_connection_id: row.connection_id, chat_id: fan.chat_id };
+    const lastFan = db.prepare("SELECT message_id FROM messages WHERE account_user_id=? AND fan_id=? AND role='fan' ORDER BY id DESC LIMIT 1").get(acc, fanId);
+    await showSeen(tg, chat, lastFan?.message_id);
     let text;
+    let stopTyping = () => {};
     try {
       if (!lines.length) return setFan(acc, fanId, { reply_due_at: null });
+      stopTyping = showTyping(tg, chat);
       text = await writeReply(model, config, toMessages(lines), Boolean(decision.offer));
     } catch (e) {
+      stopTyping();
       // Safe failure: say nothing, offer nothing, try again a little later.
       state.last_model_error = { at: now(), message: e.message };
       const tries = fan.reply_attempts + 1;
@@ -385,22 +391,26 @@ export function createBot({
     }
 
     const after = context(acc, fanId);
-    if (after.reason || !after.fan.reply_due_at) return setFan(acc, fanId, { reply_due_at: null });
+    if (after.reason || !after.fan.reply_due_at) { stopTyping(); return setFan(acc, fanId, { reply_due_at: null }); }
     // Claim the turn before sending: a crash can lose a reply but can never send one twice.
     const newer = db.prepare("SELECT 1 FROM messages WHERE account_user_id=? AND fan_id=? AND role='fan' AND id>?").get(acc, fanId, seen);
     setFan(acc, fanId, { reply_due_at: newer ? now() + delayMs(config) : null, reply_attempts: 0, welcome_due: 0 });
+    const asked = Boolean(decision.offer) && wantsToBuy(said);
     try {
+      if (asked) await sendOffer(after, decision);
       if (after.fan.welcome_due) await say(after, config.welcome_back.text, 'welcome');
       await say(after, text, 'bot');
     } catch (e) {
       log(`reply to fan ${fanId} not confirmed: ${e.message}`);
       return;
+    } finally {
+      stopTyping();
     }
     if (creditsOn && !aiQuestion) {
       const f = fanRow(acc, fanId);
       setFan(acc, fanId, f.free_used < config.credits.free_messages ? { free_used: f.free_used + 1 } : { credit_balance: Math.max(0, f.credit_balance - 1) });
     }
-    if (decision.offer) await sendOffer(after, decision);
+    if (decision.offer && !asked) await sendOffer(after, decision);
   }
 
   async function sendOffer(ctx, { offer, why }) {
